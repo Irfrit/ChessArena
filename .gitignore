@@ -1,0 +1,25 @@
+# .NET
+bin/
+obj/
+*.user
+*.suo
+.vs/
+TestResults/
+BenchmarkDotNet.Artifacts/
+
+# Frontend
+node_modules/
+dist/
+
+# Secrets / local env
+.env
+*.local
+appsettings.Development.json
+
+# OS / Editor
+.DS_Store
+*.swp
+*.swo
+
+# Local notes
+docs/Project.md
