@@ -1,0 +1,14 @@
+<Solution>
+  <Folder Name="/benchmarks/">
+    <Project Path="benchmarks/ChessArena.Benchmarks/ChessArena.Benchmarks.csproj" />
+  </Folder>
+  <Folder Name="/src/">
+    <Project Path="src/ChessArena.Api/ChessArena.Api.csproj" />
+    <Project Path="src/ChessArena.Application/ChessArena.Application.csproj" />
+    <Project Path="src/ChessArena.Domain/ChessArena.Domain.csproj" />
+    <Project Path="src/ChessArena.Infrastructure/ChessArena.Infrastructure.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/ChessArena.Tests/ChessArena.Tests.csproj" />
+  </Folder>
+</Solution>
