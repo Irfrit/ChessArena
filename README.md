@@ -38,12 +38,18 @@ flowchart LR
   Each bot and each player has a separate Elo ranking per time control.
 - **2-Byte Zero-Allocation `Move` Struct (`readonly record struct Move(ushort Raw)`):**
   Packed into 16 bits (`From` 6 bits, `To` 6 bits, `Flags` 4 bits) instead of a 24-byte heap `class`. Fits 32 moves per 64-byte L1 cache line with zero GC pressure (saving ~115 MB of heap allocations during `perft(5)` alone), exhaustively verified across all 57,344 combinations in xUnit.
+- **Hybrid Flat Bitboard + Mailbox `Board` Representation:**
+  Stores 12 piece bitboards in a single contiguous `ulong[12]` (indexed by `(int)color * 6 + (int)type`, fitting in two 64-byte L1 cache lines with zero jagged-array pointer chasing), 3 precomputed occupancies (`White`, `Black`, `All`), and a `byte[64]` mailbox for `O(1)` square-to-piece lookups during captures and `RemovePiece` (trading 64 extra bytes to avoid up to 12 bitboard checks). Uses Little-Endian Rank-File (`A1 = 0 .. H8 = 63`) with a `Square` enum at readable boundaries and raw `int` indices on the hot path.
+- **Planned Sliding-Piece Attack Benchmarks (Lazy vs. Plain Magic vs. Fancy Magic vs. `PEXT`):**
+  Will implement and benchmark four slider attack generators head-to-head in `ChessArena.Benchmarks` (`BenchmarkDotNet` + Linux `perf stat`): lazy ray casting (~20 ns baseline), plain 1-to-1 Magic Bitboards, **Fancy Magic Bitboards** exploiting constructive collisions to shrink the packed attack table by 30–50% for better L2 cache fit, and x86 BMI2 hardware `PEXT` (`Bmi2.X64.ParallelBitExtract`).
 
 ## Roadmap
 
 - [x] Day 1: Runtime & solution architecture design
 - [x] Day 2: 6-project `.NET 11` solution scaffolding, 2-byte bit-packed `Move` struct & exhaustive xUnit suite
-- [ ] Zero-allocation Bitboard `Board` + move generator (`perft` verified) & built-in Alpha-Beta engine
+- [x] Day 3: Hybrid flat `ulong[12]` bitboard + `byte[64]` mailbox `Board`, `Square` enum, FEN parser & xUnit tests (`21/21` passing)
+- [ ] Attack tables (Knights/Kings/Pawns) + 4-way slider benchmark (Lazy Ray vs. Plain Magic vs. Fancy Magic vs. `PEXT`)
+- [ ] Zero-allocation `MakeMove` / `UnmakeMove` + `perft` verification (Startpos Depth 5, Kiwipete Depth 4) & built-in Alpha-Beta engine
 - [ ] `GameSession`, bounded `Channel<MatchJob>`, `MatchWorker`, SignalR `GameHub`
 - [ ] Two-stage Docker UCI sandbox & PostgreSQL Elo leaderboard
-- [ ] Responsive React + `react-chessboard` UI & benchmarks (`BenchmarkDotNet` + Linux `perf`)
+- [ ] Responsive React + `react-chessboard` UI & concurrency/cache benchmarks (`BenchmarkDotNet` + Linux `perf`)
