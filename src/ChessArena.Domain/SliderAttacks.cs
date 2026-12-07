@@ -1,5 +1,6 @@
 using System.Numerics;
 using System.Runtime.Intrinsics.X86;
+using System.Text;
 
 namespace ChessArena.Domain;
 
@@ -13,11 +14,13 @@ public static class SliderAttacks
     private const ulong FileA = 0x0101010101010101UL;
     private const ulong FileH = 0x8080808080808080UL;
 
+    private static readonly bool PextSupported = Bmi2.X64.IsSupported;
+    private static readonly ulong[] PextTable = PextSupported ? new ulong[107_648] : [];
+
     private readonly record struct PextEntry(ulong Mask, int Offset);
 
     private static readonly PextEntry[] RookPext = new PextEntry[64];
     private static readonly PextEntry[] BishopPext = new PextEntry[64];
-    private static readonly ulong[] PextTable = new ulong[107_648];
 
     public static ulong GetBishopMask(int sq)
     {
@@ -62,9 +65,30 @@ public static class SliderAttacks
     static SliderAttacks()
     {
         // fill RookPext, BishopPext, and PextTable using the Carry-Rippler
-        int offset = 0;
-        InitPext(RookPext, GetRookMask, Attacks.GetRookAttacksLazy, ref offset);
-        InitPext(BishopPext, GetBishopMask, Attacks.GetBishopAttacksLazy, ref offset);
+        if (PextSupported)
+        {
+            int offset = 0;
+            InitPext(RookPext, GetRookMask, Attacks.GetRookAttacksLazy, ref offset);
+            InitPext(BishopPext, GetBishopMask, Attacks.GetBishopAttacksLazy, ref offset);
+        }
+
+        var table = new List<ulong>();
+        var rng = new Random(42);
+        InitMagic(RookMagic, GetRookMask, Attacks.GetRookAttacksLazy, table, rng, 4096);
+        InitMagic(BishopMagic, GetBishopMask, Attacks.GetBishopAttacksLazy, table, rng, 512);
+        MagicTable = table.ToArray();
+
+        var fancyTable = new List<ulong>();
+        InitMagic(RookFancyMagic, GetRookMask, Attacks.GetRookAttacksLazy, fancyTable, rng, 0);
+        InitMagic(
+            BishopFancyMagic,
+            GetBishopMask,
+            Attacks.GetBishopAttacksLazy,
+            fancyTable,
+            rng,
+            0
+        );
+        FancyMagicTable = fancyTable.ToArray();
     }
 
     public static ulong GetRookAttacksPext(int sq, ulong occupied)
@@ -83,6 +107,17 @@ public static class SliderAttacks
 
     public static ulong GetQueenAttacksPext(int sq, ulong occupied) =>
         GetRookAttacksPext(sq, occupied) | GetBishopAttacksPext(sq, occupied);
+
+    public static ulong GetRookAttacks(int sq, ulong occupied) =>
+        PextSupported ? GetRookAttacksPext(sq, occupied) : GetRookAttacksFancyMagic(sq, occupied);
+
+    public static ulong GetBishopAttacks(int sq, ulong occupied) =>
+        PextSupported
+            ? GetBishopAttacksPext(sq, occupied)
+            : GetBishopAttacksFancyMagic(sq, occupied);
+
+    public static ulong GetQueenAttacks(int sq, ulong occupied) =>
+        PextSupported ? GetQueenAttacksPext(sq, occupied) : GetQueenAttacksFancyMagic(sq, occupied);
 
     // Plain Magic & Fancy Magic (construcvtive collisions)
     //
@@ -117,5 +152,181 @@ public static class SliderAttacks
                 return false;
         }
         return true;
+    }
+
+    public static ulong GetRookAttacksMagic(int sq, ulong occupied)
+    {
+        var e = RookMagic[sq];
+        ulong mask = e.Mask & occupied;
+        ulong hash = mask * e.Magic;
+        int idx = (int)(hash >> e.Shift);
+
+        return MagicTable[e.Offset + idx];
+    }
+
+    public static ulong GetBishopAttacksMagic(int sq, ulong occupied)
+    {
+        var e = BishopMagic[sq];
+        ulong mask = e.Mask & occupied;
+        ulong hash = mask * e.Magic;
+        int idx = (int)(hash >> e.Shift);
+
+        return MagicTable[e.Offset + idx];
+    }
+
+    public static ulong GetQueenAttacksMagic(int sq, ulong occupied) =>
+        GetBishopAttacksMagic(sq, occupied) | GetRookAttacksMagic(sq, occupied);
+
+    private static void InitMagic(
+        MagicEntry[] entries,
+        Func<int, ulong> getMask,
+        Func<int, ulong, ulong> getLazy,
+        List<ulong> table,
+        Random rng,
+        int fixedStride
+    )
+    {
+        for (int sq = 0; sq < 64; sq++)
+        {
+            ulong mask = getMask(sq);
+            int popCount = BitOperations.PopCount(mask);
+            int count = 1 << popCount;
+            ulong[] occupancies = new ulong[count];
+            ulong[] attacks = new ulong[count];
+
+            ulong sub = 0;
+            for (int i = 0; i < count; i++)
+            {
+                occupancies[i] = sub;
+                attacks[i] = getLazy(sq, sub);
+                sub = (sub - mask) & mask;
+            }
+
+            int shift = 64 - popCount;
+            ulong[] used = new ulong[count];
+            ulong magic;
+
+            while (true)
+            {
+                magic = RandomSparse(rng);
+                if (TryMagic(magic, shift, occupancies, attacks, used))
+                    break;
+            }
+
+            int offset = table.Count;
+            entries[sq] = new MagicEntry(mask, magic, shift, offset);
+            table.AddRange(used);
+
+            if (fixedStride > 0)
+            {
+                if (count > fixedStride)
+                    throw new InvalidOperationException("Magic slice exceeds its fixed stride.");
+
+                for (int i = count; i < fixedStride; i++)
+                    table.Add(0UL);
+            }
+        }
+    }
+
+    private static readonly MagicEntry[] RookFancyMagic = new MagicEntry[64];
+    private static readonly MagicEntry[] BishopFancyMagic = new MagicEntry[64];
+    private static readonly ulong[] FancyMagicTable;
+
+    public static int PlainMagicTableLength => MagicTable.Length;
+    public static int FancyMagicTableLength => FancyMagicTable.Length;
+    public static int PextTableLength => PextTable.Length;
+
+    public static ulong GetRookAttacksFancyMagic(int sq, ulong occupied)
+    {
+        var e = RookFancyMagic[sq];
+        ulong mask = e.Mask & occupied;
+        ulong hash = mask * e.Magic;
+        int idx = (int)(hash >> e.Shift);
+
+        return FancyMagicTable[e.Offset + idx];
+    }
+
+    public static ulong GetBishopAttacksFancyMagic(int sq, ulong occupied)
+    {
+        var e = BishopFancyMagic[sq];
+        ulong mask = e.Mask & occupied;
+        ulong hash = mask * e.Magic;
+        int idx = (int)(hash >> e.Shift);
+
+        return FancyMagicTable[e.Offset + idx];
+    }
+
+    public static ulong GetQueenAttacksFancyMagic(int sq, ulong occupied) =>
+        GetBishopAttacksFancyMagic(sq, occupied) | GetRookAttacksFancyMagic(sq, occupied);
+
+    public static void PrintMagicNumbers()
+    {
+        PrintEntries("RookMagic", RookMagic);
+        PrintEntries("BishopMagic", BishopMagic);
+        PrintEntries("RookFancyMagic", RookFancyMagic);
+        PrintEntries("BishopFancyMagic", BishopFancyMagic);
+    }
+
+    private static void PrintEntries(string name, MagicEntry[] entries)
+    {
+        Console.WriteLine($"// {name}");
+        foreach (var entry in entries)
+        {
+            Console.WriteLine(
+                $"new MagicEntry(0x{entry.Mask:X16}UL, 0x{entry.Magic:X16}UL, {entry.Shift}, {entry.Offset}),"
+            );
+        }
+    }
+
+    public static void ExportMagicTables(string path)
+    {
+        var output = new StringBuilder();
+
+        output.AppendLine("namespace ChessArena.Domain;");
+        output.AppendLine();
+        output.AppendLine("internal static class GeneratedSliderAttackTables");
+        output.AppendLine("{");
+
+        AppendEntries(output, "RookMagic", RookMagic);
+        AppendEntries(output, "BishopMagic", BishopMagic);
+        AppendEntries(output, "RookFancyMagic", RookFancyMagic);
+        AppendEntries(output, "BishopFancyMagic", BishopFancyMagic);
+        AppendTable(output, "MagicTable", MagicTable);
+        AppendTable(output, "FancyMagicTable", FancyMagicTable);
+
+        output.AppendLine("}");
+
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, output.ToString());
+    }
+
+    private static void AppendEntries(StringBuilder output, string name, MagicEntry[] entries)
+    {
+        output.AppendLine(
+            $"    internal static readonly (ulong Mask, ulong Magic, int Shift, int Offset)[] {name} ="
+        );
+        output.AppendLine("    [");
+
+        foreach (var entry in entries)
+        {
+            output.AppendLine(
+                $"        (0x{entry.Mask:X16}UL, 0x{entry.Magic:X16}UL, {entry.Shift}, {entry.Offset}),"
+            );
+        }
+
+        output.AppendLine("    ];");
+        output.AppendLine();
+    }
+
+    private static void AppendTable(StringBuilder output, string name, ulong[] table)
+    {
+        output.AppendLine($"    internal static readonly ulong[] {name} =");
+        output.AppendLine("    [");
+
+        foreach (ulong attack in table)
+            output.AppendLine($"        0x{attack:X16}UL,");
+
+        output.AppendLine("    ];");
+        output.AppendLine();
     }
 }

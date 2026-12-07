@@ -72,4 +72,97 @@ public class AttackTests
             );
         }
     }
+
+    [Fact]
+    public void Magic_MatchesLazy_AcrossRandomOccupancies()
+    {
+        var rng = new Random(42);
+        for (int i = 0; i < 10_000; i++)
+        {
+            ulong occ = ((ulong)(uint)rng.Next() << 32) | (uint)rng.Next();
+            int sq = i & 63;
+            Assert.Equal(
+                Attacks.GetRookAttacksLazy(sq, occ),
+                SliderAttacks.GetRookAttacksMagic(sq, occ)
+            );
+            Assert.Equal(
+                Attacks.GetBishopAttacksLazy(sq, occ),
+                SliderAttacks.GetBishopAttacksMagic(sq, occ)
+            );
+            Assert.Equal(
+                Attacks.GetQueenAttacksLazy(sq, occ),
+                SliderAttacks.GetQueenAttacksMagic(sq, occ)
+            );
+        }
+    }
+
+    [Fact]
+    public void FancyMagic_MatchesLazy_AcrossRandomOccupancies()
+    {
+        var rng = new Random(42);
+        for (int i = 0; i < 10_000; i++)
+        {
+            ulong occ = ((ulong)(uint)rng.Next() << 32) | (uint)rng.Next();
+            int sq = i & 63;
+            Assert.Equal(
+                Attacks.GetRookAttacksLazy(sq, occ),
+                SliderAttacks.GetRookAttacksFancyMagic(sq, occ)
+            );
+            Assert.Equal(
+                Attacks.GetBishopAttacksLazy(sq, occ),
+                SliderAttacks.GetBishopAttacksFancyMagic(sq, occ)
+            );
+            Assert.Equal(
+                Attacks.GetQueenAttacksLazy(sq, occ),
+                SliderAttacks.GetQueenAttacksFancyMagic(sq, occ)
+            );
+        }
+        //       Assert.True(SliderAttacks.FancyMagicTableLength < SliderAttacks.PlainMagicTableLength);
+    }
+
+    [Fact]
+    public void MagicTables_MatchLazy_ForEveryRelevantOccupancy()
+    {
+        CheckAllOccupancies(
+            SliderAttacks.GetRookMask,
+            Attacks.GetRookAttacksLazy,
+            SliderAttacks.GetRookAttacksPext,
+            SliderAttacks.GetRookAttacksMagic,
+            SliderAttacks.GetRookAttacksFancyMagic
+        );
+
+        CheckAllOccupancies(
+            SliderAttacks.GetBishopMask,
+            Attacks.GetBishopAttacksLazy,
+            SliderAttacks.GetBishopAttacksPext,
+            SliderAttacks.GetBishopAttacksMagic,
+            SliderAttacks.GetBishopAttacksFancyMagic
+        );
+    }
+
+    private static void CheckAllOccupancies(
+        Func<int, ulong> getMask,
+        Func<int, ulong, ulong> getLazy,
+        Func<int, ulong, ulong> getPext,
+        Func<int, ulong, ulong> getMagic,
+        Func<int, ulong, ulong> getFancyMagic
+    )
+    {
+        for (int sq = 0; sq < 64; sq++)
+        {
+            ulong mask = getMask(sq);
+            ulong occupied = 0;
+
+            do
+            {
+                ulong expected = getLazy(sq, occupied);
+
+                Assert.Equal(expected, getPext(sq, occupied));
+                Assert.Equal(expected, getMagic(sq, occupied));
+                Assert.Equal(expected, getFancyMagic(sq, occupied));
+
+                occupied = (occupied - mask) & mask;
+            } while (occupied != 0);
+        }
+    }
 }
