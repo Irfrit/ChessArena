@@ -46,63 +46,56 @@ flowchart LR
   - Fancy Magic and PEXT use per-square offsets in packed tables: 107,648 entries each (**861,184 bytes**).
   - Magic numbers and attack tables are currently generated at runtime. The benchmark setup initializes them before measuring lookup time.
   - Correctness checks compare lookup results with lazy ray casting over random occupancies and every relevant blocker subset.
-  - PEXT is the preferred lookup when the CPU supports BMI2; Fancy Magic is the fallback. **[Finish and verify the BMI2 guard in table initialization before claiming fallback support.]**
+  - PEXT is the preferred lookup when the CPU supports BMI2 (`SliderAttacks.PextSupported`), with guarded table initialization and tests; Fancy Magic is the pure-software fallback.
 
 ## Day 4 — Sliding Attacks and Benchmark Session
 
-Use this scaffold to write the session in your own words. Replace the bracketed prompts and timing placeholders with the latest run's results.
-
 ### Session notes
 
-- **Goal:** Which Method is fastest and what are eachother strenghts
+- **Goal:** Compare sliding-piece attack lookup methods by speed, memory footprint, and trade-offs.
 - **Methods:** Lazy ray casting, PEXT, Plain Magic, and Fancy Magic.
 - **Pieces:** Rook, bishop, and queen.
 - **Command:** `dotnet run -c Release --project benchmarks/ChessArena.Benchmarks`
-- **Correctness check:** [Record the latest `dotnet test` result.]
+- **Correctness check:** `dotnet test` — 42/42 passing (random occupancies + exhaustive relevant blocker subsets + `MoveGenerator` tests).
 - **Table sizes:** PEXT — 107,648 entries / 861,184 bytes; Plain Magic — 294,912 entries / 2,359,296 bytes; Fancy Magic — 107,648 entries / 861,184 bytes.
-- **Machine and benchmark settings:** [CPU, .NET version, BenchmarkDotNet job/toolchain.]
+- **Machine and benchmark settings:** AMD Ryzen 7 5700X (Zen 3, hardware BMI2/PEXT), .NET 11, BenchmarkDotNet 0.15.8 (`Job.ShortRun`, `InProcessEmitToolchain`, `[MemoryDiagnoser]`).
 
 ### Lookup timing results
 
-| Piece              |        Lazy |        PEXT | Plain Magic | Fancy Magic |
-| ------------------ | ----------: | ----------: | ----------: | ----------: |
-| Rook               |        [ns] |        [ns] |        [ns] |        [ns] |
-| Bishop             |        [ns] |        [ns] |        [ns] |        [ns] |
-| Queen              |        [ns] |        [ns] |        [ns] |        [ns] |
-| Method             |        Mean |       Error |      StdDev |   Allocated |
-| ------------------ | ----------: | ----------: | ----------: | ----------: |
-| Rook_Lazy          |   5.0832 ns |   0.4629 ns |   0.0254 ns |           - |
-| Rook_Pext          |   1.1214 ns |   0.0687 ns |   0.0038 ns |           - |
-| Rook_Magic         |   1.3595 ns |   0.0490 ns |   0.0027 ns |           - |
-| Rook_FancyMagic    |   1.3293 ns |   0.0606 ns |   0.0033 ns |           - |
-| Bishop_Lazy        |   4.5068 ns |   0.4027 ns |   0.0221 ns |           - |
-| Bishop_Pext        |   0.9556 ns |   0.0258 ns |   0.0014 ns |           - |
-| Bishop_Magic       |   1.2875 ns |   0.0065 ns |   0.0004 ns |           - |
-| Bishop_FancyMagic  |   1.1869 ns |   0.0519 ns |   0.0028 ns |           - |
-| Queen_Lazy         |   9.1846 ns |   0.2797 ns |   0.0153 ns |           - |
-| Queen_Pext         |   1.6840 ns |   0.0155 ns |   0.0008 ns |           - |
-| Queen_Magic        |   2.3145 ns |   0.0700 ns |   0.0038 ns |           - |
-| Queen_FancyMagic   |   2.1965 ns |   0.2398 ns |   0.0131 ns |           - |
+| Piece  |     Lazy |      PEXT | Plain Magic | Fancy Magic |
+| ------ | -------: | --------: | ----------: | ----------: |
+| Rook   | 5.083 ns | 1.121 ns  |   1.360 ns  |   1.329 ns  |
+| Bishop | 4.507 ns | 0.956 ns  |   1.288 ns  |   1.187 ns  |
+| Queen  | 9.185 ns | 1.684 ns  |   2.315 ns  |   2.197 ns  |
 
-PEXT: 107,648 entries, 861,184 bytes
-Plain magic: 294,912 entries, 2,359,296 bytes
-Fancy magic: 107,648 entries, 861,184 bytes
+| Method            |      Mean |     Error |    StdDev | Allocated |
+| ----------------- | --------: | --------: | --------: | --------: |
+| Rook_Lazy         | 5.0832 ns | 0.4629 ns | 0.0254 ns |         - |
+| Rook_Pext         | 1.1214 ns | 0.0687 ns | 0.0038 ns |         - |
+| Rook_Magic        | 1.3595 ns | 0.0490 ns | 0.0027 ns |         - |
+| Rook_FancyMagic   | 1.3293 ns | 0.0606 ns | 0.0033 ns |         - |
+| Bishop_Lazy       | 4.5068 ns | 0.4027 ns | 0.0221 ns |         - |
+| Bishop_Pext       | 0.9556 ns | 0.0258 ns | 0.0014 ns |         - |
+| Bishop_Magic      | 1.2875 ns | 0.0065 ns | 0.0004 ns |         - |
+| Bishop_FancyMagic | 1.1869 ns | 0.0519 ns | 0.0028 ns |         - |
+| Queen_Lazy        | 9.1846 ns | 0.2797 ns | 0.0153 ns |         - |
+| Queen_Pext        | 1.6840 ns | 0.0155 ns | 0.0008 ns |         - |
+| Queen_Magic       | 2.3145 ns | 0.0700 ns | 0.0038 ns |         - |
+| Queen_FancyMagic  | 2.1965 ns | 0.2398 ns | 0.0131 ns |         - |
 
 ### What I took away
 
-- **Result:** Pext is constiently fastest as its essentailly Fancy magic implemented at hardware level.
-- **Trade-off:** There aren't really any, Fancy Magic is faster and at the same has almost 3 times smaller table size.
-- **Next:** [Finish and verify BMI2 fallback, pre-generate tables to reduce startup, or another next step.]
+- **Result:** PEXT is consistently fastest (breaking 1 ns on bishops at `0.956 ns`), as it is essentially Fancy Magic implemented in hardware.
+- **Trade-off:** Fancy Magic beats Plain Magic on both speed and memory — faster lookups despite the per-square offset add, while using ~2.7x less RAM (`861 KB` vs. `2.36 MB`), which fits much better in CPU cache.
+- **Next:** Finish `MoveGenerator` (pawns + castling), `MakeMove` / `UnmakeMove`, and `perft` verification.
 
 ## Roadmap
 
 - [x] Day 1: Runtime & solution architecture design
 - [x] Day 2: 6-project `.NET 11` solution scaffolding, 2-byte bit-packed `Move` struct & exhaustive xUnit suite
 - [x] Day 3: Hybrid flat `ulong[12]` bitboard + `byte[64]` mailbox `Board`, `Square` enum, FEN parser & xUnit tests (`21/21` passing)
-- [x] Day 4: Slider attack tables (Lazy, PEXT, Plain Magic, Fancy Magic), exhaustive occupancy checks, and BenchmarkDotNet session scaffold
-- [x] Attack tables (Knights/Kings/Pawns), Lazy Ray Casting & packed Hardware PEXT (33/33 passing)
-- [x] Slider attack lookup implementations (Lazy, PEXT, Plain Magic, Fancy Magic) + exhaustive attack-table checks + BenchmarkDotNet comparisons
-- [ ] Zero-allocation `MakeMove` / `UnmakeMove` + `perft` verification (Startpos Depth 5, Kiwipete Depth 4) & built-in Alpha-Beta engine
+- [x] Day 4: Attack tables (Knights/Kings/Pawns), sliding attack lookups (Lazy, PEXT, Plain Magic, Fancy Magic) with BMI2 guard, exhaustive occupancy tests, BenchmarkDotNet suite, `IsSquareAttacked`, and zero-alloc `Span<Move>` non-pawn pseudo-legal move generation (`42/42` passing)
+- [ ] Complete `MoveGenerator` (pawns + castling), `MakeMove` / `UnmakeMove`, `perft` verification (Startpos Depth 5, Kiwipete Depth 4) & built-in Alpha-Beta engine
 - [ ] `GameSession`, bounded `Channel<MatchJob>`, `MatchWorker`, SignalR `GameHub`
 - [ ] Two-stage Docker UCI sandbox & PostgreSQL Elo leaderboard
 - [ ] Responsive React + `react-chessboard` UI & concurrency/cache benchmarks (`BenchmarkDotNet` + Linux `perf`)

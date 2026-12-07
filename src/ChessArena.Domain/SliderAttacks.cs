@@ -14,7 +14,7 @@ public static class SliderAttacks
     private const ulong FileA = 0x0101010101010101UL;
     private const ulong FileH = 0x8080808080808080UL;
 
-    private static readonly bool PextSupported = Bmi2.X64.IsSupported;
+    public static readonly bool PextSupported = Bmi2.X64.IsSupported;
     private static readonly ulong[] PextTable = PextSupported ? new ulong[107_648] : [];
 
     private readonly record struct PextEntry(ulong Mask, int Offset);

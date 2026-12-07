@@ -53,6 +53,9 @@ public class AttackTests
     [Fact]
     public void Pext_MatchesLazy_AcrossRandomOccupancies()
     {
+        // guard so tests wont crash on non-BMI2 CPUs
+        if (!SliderAttacks.PextSupported)
+            return;
         var rng = new Random(42);
         for (int i = 0; i < 10_000; i++)
         {
@@ -117,7 +120,7 @@ public class AttackTests
                 SliderAttacks.GetQueenAttacksFancyMagic(sq, occ)
             );
         }
-        //       Assert.True(SliderAttacks.FancyMagicTableLength < SliderAttacks.PlainMagicTableLength);
+        Assert.True(SliderAttacks.FancyMagicTableLength < SliderAttacks.PlainMagicTableLength);
     }
 
     [Fact]
@@ -156,8 +159,10 @@ public class AttackTests
             do
             {
                 ulong expected = getLazy(sq, occupied);
-
-                Assert.Equal(expected, getPext(sq, occupied));
+                if (SliderAttacks.PextSupported)
+                {
+                    Assert.Equal(expected, getPext(sq, occupied));
+                }
                 Assert.Equal(expected, getMagic(sq, occupied));
                 Assert.Equal(expected, getFancyMagic(sq, occupied));
 
