@@ -108,7 +108,153 @@ public static class MoveGenerator
             AddMoves(from, Attacks.King[from] & ~own, enemy, moves, ref count);
         }
 
+        GeneratePawnMoves(board, us, enemy, all, moves, ref count);
+
+        // Castling
+        GenerateCastlingMoves(board, us, them, all, moves, ref count);
         return count;
+    }
+
+    private static void GeneratePawnMoves(
+        Board board,
+        Color us,
+        ulong enemy,
+        ulong all,
+        Span<Move> moves,
+        ref int count
+    )
+    {
+        int push = us == Color.White ? 8 : -8;
+        int startRank = us == Color.White ? 1 : 6;
+        int promoRank = us == Color.White ? 7 : 0;
+        int offset = (int)us * 6;
+
+        ulong pawns = board.Bitboards[offset + (int)PieceType.Pawn];
+        while (pawns != 0)
+        {
+            int from = BitOperations.TrailingZeroCount(pawns);
+            pawns &= pawns - 1;
+            int oneStep = from + push;
+
+            if (((1UL << oneStep) & all) == 0)
+            {
+                if (oneStep / 8 == promoRank)
+                {
+                    moves[count++] = new Move(from, oneStep, MoveFlags.QueenPromo);
+
+                    moves[count++] = new Move(from, oneStep, MoveFlags.RookPromo);
+
+                    moves[count++] = new Move(from, oneStep, MoveFlags.BishopPromo);
+
+                    moves[count++] = new Move(from, oneStep, MoveFlags.KnightPromo);
+                }
+                else
+                {
+                    moves[count++] = new Move(from, oneStep, MoveFlags.Quiet);
+                    if (from / 8 == startRank && ((1UL << (from + push * 2)) & all) == 0)
+                    {
+                        moves[count++] = new Move(from, oneStep + push, MoveFlags.DoublePawnPush);
+                    }
+                }
+            }
+
+            // diagonal Captures;
+            ulong captures = Attacks.GetPawnAttacks(us, from) & enemy;
+            while (captures != 0)
+            {
+                int to = BitOperations.TrailingZeroCount(captures);
+                captures &= captures - 1;
+
+                if (to / 8 == promoRank)
+                {
+                    moves[count++] = new Move(from, to, MoveFlags.QueenPromoCapture);
+
+                    moves[count++] = new Move(from, to, MoveFlags.RookPromoCapture);
+
+                    moves[count++] = new Move(from, to, MoveFlags.BishopPromoCapture);
+
+                    moves[count++] = new Move(from, to, MoveFlags.KnightPromoCapture);
+                }
+                else
+                {
+                    moves[count++] = new Move(from, to, MoveFlags.Capture);
+                }
+            }
+
+            // En passant
+            if (
+                board.EnPassantSquare != -1
+                && (Attacks.GetPawnAttacks(us, from) & (1UL << board.EnPassantSquare)) != 0
+            )
+            {
+                moves[count++] = new Move(from, board.EnPassantSquare, MoveFlags.EnPassant);
+            }
+        }
+    }
+
+    private static void GenerateCastlingMoves(
+        Board board,
+        Color us,
+        Color them,
+        ulong all,
+        Span<Move> moves,
+        ref int count
+    )
+    {
+        if (us == Color.White)
+        {
+            if (
+                (board.Castling & CastlingRights.WhiteKing) != 0
+                && (all & ((1UL << (int)Square.F1) | (1UL << (int)Square.G1))) == 0
+                && !IsSquareAttacked(board, (int)Square.E1, them)
+                && !IsSquareAttacked(board, (int)Square.F1, them)
+                && !IsSquareAttacked(board, (int)Square.G1, them)
+            )
+            {
+                moves[count++] = new Move((int)Square.E1, (int)Square.G1, MoveFlags.KingCastle);
+            }
+
+            if (
+                (board.Castling & CastlingRights.WhiteQueen) != 0
+                && (
+                    all
+                    & ((1UL << (int)Square.D1) | (1UL << (int)Square.C1) | (1UL << (int)Square.B1))
+                ) == 0
+                && !IsSquareAttacked(board, (int)Square.E1, them)
+                && !IsSquareAttacked(board, (int)Square.D1, them)
+                && !IsSquareAttacked(board, (int)Square.C1, them)
+            )
+            {
+                moves[count++] = new Move((int)Square.E1, (int)Square.C1, MoveFlags.QueenCastle);
+            }
+        }
+        else
+        {
+            if (
+                (board.Castling & CastlingRights.BlackKing) != 0
+                && (all & ((1UL << (int)Square.F8) | (1UL << (int)Square.G8))) == 0
+                && !IsSquareAttacked(board, (int)Square.E8, them)
+                && !IsSquareAttacked(board, (int)Square.F8, them)
+                && !IsSquareAttacked(board, (int)Square.G8, them)
+            )
+            {
+                moves[count++] = new Move((int)Square.E8, (int)Square.G8, MoveFlags.KingCastle);
+            }
+
+            if (
+                (board.Castling & CastlingRights.BlackQueen) != 0
+                && (
+                    all
+                    & ((1UL << (int)Square.D8) | (1UL << (int)Square.C8) | 1UL << (int)Square.B8)
+                ) == 0
+                && !IsSquareAttacked(board, (int)Square.E8, them)
+                && !IsSquareAttacked(board, (int)Square.D8, them)
+                && !IsSquareAttacked(board, (int)Square.C8, them)
+            )
+            {
+                moves[count++] = new Move((int)Square.E8, (int)Square.C8, MoveFlags.QueenCastle);
+            }
+        }
     }
 
     private static void AddMoves(

@@ -56,7 +56,7 @@ flowchart LR
 - **Methods:** Lazy ray casting, PEXT, Plain Magic, and Fancy Magic.
 - **Pieces:** Rook, bishop, and queen.
 - **Command:** `dotnet run -c Release --project benchmarks/ChessArena.Benchmarks`
-- **Correctness check:** `dotnet test` — 42/42 passing (random occupancies + exhaustive relevant blocker subsets + `MoveGenerator` tests).
+- **Correctness check:** `dotnet test` — 46/46 passing (random occupancies + exhaustive relevant blocker subsets + full `MoveGenerator` tests including Kiwipete Depth 1 = 48).
 - **Table sizes:** PEXT — 107,648 entries / 861,184 bytes; Plain Magic — 294,912 entries / 2,359,296 bytes; Fancy Magic — 107,648 entries / 861,184 bytes.
 - **Machine and benchmark settings:** AMD Ryzen 7 5700X (Zen 3, hardware BMI2/PEXT), .NET 11, BenchmarkDotNet 0.15.8 (`Job.ShortRun`, `InProcessEmitToolchain`, `[MemoryDiagnoser]`).
 
@@ -94,8 +94,9 @@ flowchart LR
 - [x] Day 1: Runtime & solution architecture design
 - [x] Day 2: 6-project `.NET 11` solution scaffolding, 2-byte bit-packed `Move` struct & exhaustive xUnit suite
 - [x] Day 3: Hybrid flat `ulong[12]` bitboard + `byte[64]` mailbox `Board`, `Square` enum, FEN parser & xUnit tests (`21/21` passing)
-- [x] Day 4: Attack tables (Knights/Kings/Pawns), sliding attack lookups (Lazy, PEXT, Plain Magic, Fancy Magic) with BMI2 guard, exhaustive occupancy tests, BenchmarkDotNet suite, `IsSquareAttacked`, and zero-alloc `Span<Move>` non-pawn pseudo-legal move generation (`42/42` passing)
-- [ ] Complete `MoveGenerator` (pawns + castling), `MakeMove` / `UnmakeMove`, `perft` verification (Startpos Depth 5, Kiwipete Depth 4) & built-in Alpha-Beta engine
+- [x] Day 4: Attack tables (Knights/Kings/Pawns), sliding attack lookups (Lazy, PEXT, Plain Magic, Fancy Magic) with BMI2 guard, exhaustive occupancy tests, BenchmarkDotNet suite, and `IsSquareAttacked`
+- [x] Day 5: Complete zero-allocation `Span<Move>` pseudo-legal `MoveGenerator` (knights, sliders, king, pawns with double-push/promotions/en passant, castling; Startpos = 20, Kiwipete = 48; `46/46` passing)
+- [ ] `MakeMove` / `UnmakeMove` (`UndoState` struct), `perft` verification (Startpos Depth 5, Kiwipete Depth 4) & built-in Alpha-Beta engine
 - [ ] `GameSession`, bounded `Channel<MatchJob>`, `MatchWorker`, SignalR `GameHub`
 - [ ] Two-stage Docker UCI sandbox & PostgreSQL Elo leaderboard
 - [ ] Responsive React + `react-chessboard` UI & concurrency/cache benchmarks (`BenchmarkDotNet` + Linux `perf`)
