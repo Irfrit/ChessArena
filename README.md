@@ -56,38 +56,47 @@ flowchart LR
 - **Methods:** Lazy ray casting, PEXT, Plain Magic, and Fancy Magic.
 - **Pieces:** Rook, bishop, and queen.
 - **Command:** `dotnet run -c Release --project benchmarks/ChessArena.Benchmarks`
-- **Correctness check:** `dotnet test` — 46/46 passing (random occupancies + exhaustive relevant blocker subsets + full `MoveGenerator` tests including Kiwipete Depth 1 = 48).
+- **Correctness check:** `dotnet test -c Release` — 55/55 passing in 1 s (random occupancies, exhaustive relevant blocker subsets, full `MoveGenerator`, and `Perft` Startpos Depth 5 = `4,865,609` + Kiwipete Depth 4 = `4,085,603`).
 - **Table sizes:** PEXT — 107,648 entries / 861,184 bytes; Plain Magic — 294,912 entries / 2,359,296 bytes; Fancy Magic — 107,648 entries / 861,184 bytes.
 - **Machine and benchmark settings:** AMD Ryzen 7 5700X (Zen 3, hardware BMI2/PEXT), .NET 11, BenchmarkDotNet 0.15.8 (`Job.ShortRun`, `InProcessEmitToolchain`, `[MemoryDiagnoser]`).
 
 ### Lookup timing results
 
-| Piece  |     Lazy |      PEXT | Plain Magic | Fancy Magic |
-| ------ | -------: | --------: | ----------: | ----------: |
-| Rook   | 5.083 ns | 1.121 ns  |   1.360 ns  |   1.329 ns  |
-| Bishop | 4.507 ns | 0.956 ns  |   1.288 ns  |   1.187 ns  |
-| Queen  | 9.185 ns | 1.684 ns  |   2.315 ns  |   2.197 ns  |
+| Piece  |     Lazy |     PEXT | Plain Magic | Fancy Magic |
+| ------ | -------: | -------: | ----------: | ----------: |
+| Rook   | 5.189 ns | 1.003 ns |    1.375 ns |    1.354 ns |
+| Bishop | 4.621 ns | 1.017 ns |    1.284 ns |    1.238 ns |
+| Queen  | 9.661 ns | 1.509 ns |    2.351 ns |    2.216 ns |
 
-| Method            |      Mean |     Error |    StdDev | Allocated |
-| ----------------- | --------: | --------: | --------: | --------: |
-| Rook_Lazy         | 5.0832 ns | 0.4629 ns | 0.0254 ns |         - |
-| Rook_Pext         | 1.1214 ns | 0.0687 ns | 0.0038 ns |         - |
-| Rook_Magic        | 1.3595 ns | 0.0490 ns | 0.0027 ns |         - |
-| Rook_FancyMagic   | 1.3293 ns | 0.0606 ns | 0.0033 ns |         - |
-| Bishop_Lazy       | 4.5068 ns | 0.4027 ns | 0.0221 ns |         - |
-| Bishop_Pext       | 0.9556 ns | 0.0258 ns | 0.0014 ns |         - |
-| Bishop_Magic      | 1.2875 ns | 0.0065 ns | 0.0004 ns |         - |
-| Bishop_FancyMagic | 1.1869 ns | 0.0519 ns | 0.0028 ns |         - |
-| Queen_Lazy        | 9.1846 ns | 0.2797 ns | 0.0153 ns |         - |
-| Queen_Pext        | 1.6840 ns | 0.0155 ns | 0.0008 ns |         - |
-| Queen_Magic       | 2.3145 ns | 0.0700 ns | 0.0038 ns |         - |
-| Queen_FancyMagic  | 2.1965 ns | 0.2398 ns | 0.0131 ns |         - |
+| Method            |     Mean |     Error |    StdDev | Allocated |
+| ----------------- | -------: | --------: | --------: | --------: |
+| Rook_Lazy         | 5.189 ns | 0.1355 ns | 0.0074 ns |         - |
+| Rook_Pext         | 1.003 ns | 0.0784 ns | 0.0043 ns |         - |
+| Rook_Magic        | 1.375 ns | 0.0830 ns | 0.0046 ns |         - |
+| Rook_FancyMagic   | 1.354 ns | 0.0721 ns | 0.0039 ns |         - |
+| Bishop_Lazy       | 4.621 ns | 0.3947 ns | 0.0216 ns |         - |
+| Bishop_Pext       | 1.017 ns | 0.7892 ns | 0.0433 ns |         - |
+| Bishop_Magic      | 1.284 ns | 0.1559 ns | 0.0085 ns |         - |
+| Bishop_FancyMagic | 1.238 ns | 0.7902 ns | 0.0433 ns |         - |
+| Queen_Lazy        | 9.661 ns | 1.3504 ns | 0.0740 ns |         - |
+| Queen_Pext        | 1.509 ns | 0.3201 ns | 0.0175 ns |         - |
+| Queen_Magic       | 2.351 ns | 0.5375 ns | 0.0295 ns |         - |
+| Queen_FancyMagic  | 2.216 ns | 0.1721 ns | 0.0094 ns |         - |
+
+### Table memory footprint
+
+| Implementation | `ulong` Entries |      Bytes | Size       |
+| -------------- | --------------: | ---------: | ---------- |
+| PEXT           |         107,648 |    861,184 | ~841 KiB   |
+| Plain Magic    |         294,912 |  2,359,296 | ~2.25 MiB  |
+| Fancy Magic    |         107,648 |    861,184 | ~841 KiB   |
 
 ### What I took away
 
-- **Result:** PEXT is consistently fastest (breaking 1 ns on bishops at `0.956 ns`), as it is essentially Fancy Magic implemented in hardware.
-- **Trade-off:** Fancy Magic beats Plain Magic on both speed and memory — faster lookups despite the per-square offset add, while using ~2.7x less RAM (`861 KB` vs. `2.36 MB`), which fits much better in CPU cache.
-- **Next:** Finish `MoveGenerator` (pawns + castling), `MakeMove` / `UnmakeMove`, and `perft` verification.
+- **Result:** PEXT is consistently fastest (~1.00 ns for rooks/bishops, `1.51 ns` for queens), as it is essentially Fancy Magic implemented in dedicated hardware on Zen 3+.
+- **Trade-off:** Fancy Magic beats Plain Magic on both speed and memory — faster lookups despite the per-square offset add, while using ~2.74x less RAM (`861,184` vs. `2,359,296` bytes), which fits much better in CPU cache.
+- **Hardware caveat (microcode `PEXT` trap):** `Bmi2.X64.IsSupported` only checks instruction support, not hardware speed. On older AMD **Zen 1 / Zen+ / Zen 2** CPUs (Ryzen 1000–3000), `PEXT` is implemented in ~18-cycle microcode instead of dedicated 3-cycle silicon (Intel Haswell+ and AMD Zen 3+), making **Fancy Magic** significantly faster than `PEXT` on those processors.
+- **Next:** Zobrist hashing, draw/mate detection, and `BuiltInEnginePlayer` (Negamax, Alpha-Beta, Quiescence, Transposition Table, tapered PST).
 
 ## Roadmap
 
@@ -95,8 +104,8 @@ flowchart LR
 - [x] Day 2: 6-project `.NET 11` solution scaffolding, 2-byte bit-packed `Move` struct & exhaustive xUnit suite
 - [x] Day 3: Hybrid flat `ulong[12]` bitboard + `byte[64]` mailbox `Board`, `Square` enum, FEN parser & xUnit tests (`21/21` passing)
 - [x] Day 4: Attack tables (Knights/Kings/Pawns), sliding attack lookups (Lazy, PEXT, Plain Magic, Fancy Magic) with BMI2 guard, exhaustive occupancy tests, BenchmarkDotNet suite, and `IsSquareAttacked`
-- [x] Day 5: Complete zero-allocation `Span<Move>` pseudo-legal `MoveGenerator` (knights, sliders, king, pawns with double-push/promotions/en passant, castling; Startpos = 20, Kiwipete = 48; `46/46` passing)
-- [ ] `MakeMove` / `UnmakeMove` (`UndoState` struct), `perft` verification (Startpos Depth 5, Kiwipete Depth 4) & built-in Alpha-Beta engine
+- [x] Day 5: Complete zero-allocation `Span<Move>` pseudo-legal `MoveGenerator`, `UndoState`, branchless 64-byte `CastlingMask`, `MakeMove` / `UnmakeMove`, and `Perft` verification — Startpos Depth 5 (`4,865,609`) & Kiwipete Depth 4 (`4,085,603`) passing on first run (`55/55` in `1 s`)
+- [ ] Zobrist hashing, draw/checkmate rules & built-in Alpha-Beta / Quiescence / TT engine (`IMoveProvider`)
 - [ ] `GameSession`, bounded `Channel<MatchJob>`, `MatchWorker`, SignalR `GameHub`
 - [ ] Two-stage Docker UCI sandbox & PostgreSQL Elo leaderboard
 - [ ] Responsive React + `react-chessboard` UI & concurrency/cache benchmarks (`BenchmarkDotNet` + Linux `perf`)

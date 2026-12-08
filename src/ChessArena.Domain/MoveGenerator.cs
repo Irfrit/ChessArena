@@ -273,4 +273,26 @@ public static class MoveGenerator
             moves[count++] = new Move(from, to, flag);
         }
     }
+
+    public static ulong Perft(Board board, int depth)
+    {
+        if (depth == 0)
+            return 1;
+
+        Span<Move> moves = stackalloc Move[256];
+
+        int count = GeneratePseudoLegalMoves(board, moves);
+
+        ulong nodes = 0;
+
+        for (int i = 0; i < count; i++)
+        {
+            if (board.MakeMove(moves[i], out UndoState undo))
+            {
+                nodes += Perft(board, depth - 1);
+                board.UnmakeMove(moves[i], in undo);
+            }
+        }
+        return nodes;
+    }
 }

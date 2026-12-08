@@ -1,4 +1,13 @@
+using System.Numerics;
+
 namespace ChessArena.Domain;
+
+public readonly record struct UndoState(
+    byte CapturedPieces,
+    CastlingRights Castling,
+    int EnPassantSquare,
+    int HalfmoveClock
+);
 
 public sealed class Board
 {
@@ -14,6 +23,8 @@ public sealed class Board
     public int EnPassantSquare { get; set; } = -1; // -1 if none
     public int HalfmoveClock { get; set; }
     public int FullmoveNumber { get; set; }
+
+    private static readonly CastlingRights[] CastlingMask = new CastlingRights[64];
 
     public Board()
     {
@@ -102,5 +113,147 @@ public sealed class Board
             board.FullmoveNumber = int.Parse(parts[5]);
 
         return board;
+    }
+
+    static Board()
+    {
+        // Branchless castling-rights mask (64 B = 1 L1 cache line): AND with [from] & [to] to strip rights on king/rook moves or corner captures.
+        Array.Fill(CastlingMask, CastlingRights.All);
+
+        CastlingMask[(int)Square.A1] &= ~CastlingRights.WhiteQueen;
+        CastlingMask[(int)Square.E1] &= ~(CastlingRights.WhiteKing | CastlingRights.WhiteQueen);
+        CastlingMask[(int)Square.H1] &= ~CastlingRights.WhiteKing;
+
+        CastlingMask[(int)Square.A8] &= ~CastlingRights.BlackQueen;
+        CastlingMask[(int)Square.E8] &= ~(CastlingRights.BlackKing | CastlingRights.BlackQueen);
+        CastlingMask[(int)Square.H8] &= ~CastlingRights.BlackKing;
+    }
+
+    public bool MakeMove(Move move, out UndoState undo)
+    {
+        int from = move.From;
+        int to = move.To;
+        MoveFlags flags = move.Flags;
+        Color us = SideToMove;
+        Color them = us == Color.White ? Color.Black : Color.White;
+        PieceType movingType = (PieceType)(Mailbox[from] % 6);
+        byte capturedIdx = Mailbox[to];
+
+        undo = new UndoState(capturedIdx, Castling, EnPassantSquare, HalfmoveClock);
+
+        RemovePiece(from);
+
+        if (flags == MoveFlags.EnPassant)
+        {
+            RemovePiece(us == Color.White ? to - 8 : to + 8);
+        }
+        else if (capturedIdx != Empty)
+        {
+            RemovePiece(to);
+        }
+
+        PieceType placedType = move.IsPromotion ? (PieceType)(((int)flags & 3) + 1) : movingType;
+        PutPiece(us, placedType, to);
+
+        if (flags == MoveFlags.KingCastle)
+        {
+            if (us == Color.White)
+            {
+                RemovePiece((int)Square.H1);
+                PutPiece(us, PieceType.Rook, (int)Square.F1);
+            }
+            else
+            {
+                RemovePiece((int)Square.H8);
+                PutPiece(us, PieceType.Rook, (int)Square.F8);
+            }
+        }
+        if (flags == MoveFlags.QueenCastle)
+        {
+            if (us == Color.White)
+            {
+                RemovePiece((int)Square.A1);
+                PutPiece(us, PieceType.Rook, (int)Square.D1);
+            }
+            else
+            {
+                RemovePiece((int)Square.A8);
+                PutPiece(us, PieceType.Rook, (int)Square.D8);
+            }
+        }
+
+        Castling &= CastlingMask[from] & CastlingMask[to];
+        EnPassantSquare =
+            flags == MoveFlags.DoublePawnPush ? (us == Color.White ? from + 8 : from - 8) : -1;
+        HalfmoveClock = (movingType == PieceType.Pawn || move.IsCapture) ? 0 : HalfmoveClock + 1;
+        if (us == Color.Black)
+            FullmoveNumber++;
+        SideToMove = them;
+
+        int kingSq = BitOperations.TrailingZeroCount(Bitboards[(int)us * 6 + (int)PieceType.King]);
+
+        if (MoveGenerator.IsSquareAttacked(this, kingSq, them))
+        {
+            UnmakeMove(move, in undo);
+            return false;
+        }
+        return true;
+    }
+
+    public void UnmakeMove(Move move, in UndoState undo)
+    {
+        Color them = SideToMove;
+        Color us = them == Color.White ? Color.Black : Color.White;
+        int from = move.From;
+        int to = move.To;
+        MoveFlags flags = move.Flags;
+        SideToMove = us;
+        if (us == Color.Black)
+            FullmoveNumber--;
+
+        Castling = undo.Castling;
+        EnPassantSquare = undo.EnPassantSquare;
+        HalfmoveClock = undo.HalfmoveClock;
+
+        PieceType originalType = move.IsPromotion ? PieceType.Pawn : (PieceType)(Mailbox[to] % 6);
+
+        RemovePiece(to);
+        PutPiece(us, originalType, from);
+
+        if (flags == MoveFlags.EnPassant)
+        {
+            PutPiece(them, PieceType.Pawn, us == Color.White ? to - 8 : to + 8);
+        }
+        else if (undo.CapturedPieces != Empty)
+        {
+            PutPiece(them, (PieceType)(undo.CapturedPieces % 6), to);
+        }
+
+        if (flags == MoveFlags.KingCastle)
+        {
+            if (us == Color.White)
+            {
+                RemovePiece((int)Square.F1);
+                PutPiece(us, PieceType.Rook, (int)Square.H1);
+            }
+            else
+            {
+                RemovePiece((int)Square.F8);
+                PutPiece(us, PieceType.Rook, (int)Square.H8);
+            }
+        }
+        if (flags == MoveFlags.QueenCastle)
+        {
+            if (us == Color.White)
+            {
+                RemovePiece((int)Square.D1);
+                PutPiece(us, PieceType.Rook, (int)Square.A1);
+            }
+            else
+            {
+                RemovePiece((int)Square.D8);
+                PutPiece(us, PieceType.Rook, (int)Square.A8);
+            }
+        }
     }
 }
