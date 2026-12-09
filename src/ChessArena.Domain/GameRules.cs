@@ -13,10 +13,12 @@ public enum GameStatus : byte
     DrawByThreefoldRepetition,
     DrawByInsufficientMaterial,
     DrawByAgreement,
-    WhiteWinyByTimeout,
+    WhiteWinsByTimeout,
     BlackWinsByTimeout,
-    WhiteWintByResignation,
-    BlackWInsByResignation,
+    WhiteWinsByResignation,
+    BlackWinsByResignation,
+    WhiteWinsByIllegalMove,
+    BlackWinsByIllegalMove,
 }
 
 public static class GameRules
