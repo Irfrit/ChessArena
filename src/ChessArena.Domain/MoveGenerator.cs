@@ -4,10 +4,15 @@ namespace ChessArena.Domain;
 
 public static class MoveGenerator
 {
+    // "Super-piece" check: pretend each piece type stands on sq, get the bitboard of squares it
+    // reaches, and AND (&) with byColor's actual piece bitboard — any overlapping bit means attack.
+    // Pawns are asymmetric (White attacks up, Black down), so we look up the opposite color's table.
     public static bool IsSquareAttacked(Board board, int sq, Color byColor)
     {
         int colorOffset = (int)byColor * 6;
         ulong occ = board.Occupancies[2];
+
+        // Pawns (flipped color because pawn attacks are one-way)
         if (
             (
                 Attacks.GetPawnAttacks(byColor == Color.White ? Color.Black : Color.White, sq)
@@ -15,12 +20,14 @@ public static class MoveGenerator
             ) != 0
         )
             return true;
+
         if ((Attacks.Knight[sq] & board.Bitboards[colorOffset + (int)PieceType.Knight]) != 0)
             return true;
 
         if ((Attacks.King[sq] & board.Bitboards[colorOffset + (int)PieceType.King]) != 0)
             return true;
-        // orthonagol slidrs
+
+        // Orthogonal sliders (rooks + queens share one lookup)
         if (
             (
                 SliderAttacks.GetRookAttacks(sq, occ)
@@ -31,8 +38,8 @@ public static class MoveGenerator
             ) != 0
         )
             return true;
-        // diagonal
 
+        // Diagonal sliders (bishops + queens share one lookup)
         if (
             (
                 SliderAttacks.GetBishopAttacks(sq, occ)
@@ -43,9 +50,12 @@ public static class MoveGenerator
             ) != 0
         )
             return true;
+
         return false;
     }
 
+    // Generates all pseudo-legal moves (ignores pins/self-check; MakeMove filters legality lazily)
+    // into a caller-provided stack buffer (Span<Move>) and returns the number of moves written.
     public static int GeneratePseudoLegalMoves(Board board, Span<Move> moves)
     {
         int count = 0;
@@ -257,6 +267,7 @@ public static class MoveGenerator
         }
     }
 
+    // Appends each destination bit from attacks into moves[count++] (ref count avoids copying the int).
     private static void AddMoves(
         int from,
         ulong attacks,

@@ -6,6 +6,7 @@ public enum Color : byte
     Black = 1,
 }
 
+// Piece indices 0..5; combined as (int)color * 6 + (int)type for Board.Bitboards and Board.Mailbox.
 public enum PieceType : byte
 {
     Pawn = 0,
@@ -17,6 +18,7 @@ public enum PieceType : byte
     None = 6,
 }
 
+// 4-bit castling rights mask (1 byte, matches Board's 64-byte CastlingMask).
 [Flags]
 public enum CastlingRights : byte
 {
@@ -28,6 +30,7 @@ public enum CastlingRights : byte
     All = WhiteKing | WhiteQueen | BlackKing | BlackQueen,
 }
 
+// Little-Endian Rank-File (LERF): A1 = 0, H1 = 7, A8 = 56, H8 = 63 (rank = sq / 8, file = sq % 8).
 public enum Square : byte
 {
     A1,

@@ -56,7 +56,7 @@ flowchart LR
 - **Methods:** Lazy ray casting, PEXT, Plain Magic, and Fancy Magic.
 - **Pieces:** Rook, bishop, and queen.
 - **Command:** `dotnet run -c Release --project benchmarks/ChessArena.Benchmarks`
-- **Correctness check:** `dotnet test -c Release` — 55/55 passing in 1 s (random occupancies, exhaustive relevant blocker subsets, full `MoveGenerator`, and `Perft` Startpos Depth 5 = `4,865,609` + Kiwipete Depth 4 = `4,085,603`).
+- **Correctness check:** `dotnet test -c Release` — 67/67 passing in 1 s (slider attack tables, full `MoveGenerator`, `Perft` 9.16M nodes, incremental Zobrist hashing across 97,862 Kiwipete nodes, FIDE `GameRules`, and `BuiltInEnginePlayer` tactical tests).
 - **Table sizes:** PEXT — 107,648 entries / 861,184 bytes; Plain Magic — 294,912 entries / 2,359,296 bytes; Fancy Magic — 107,648 entries / 861,184 bytes.
 - **Machine and benchmark settings:** AMD Ryzen 7 5700X (Zen 3, hardware BMI2/PEXT), .NET 11, BenchmarkDotNet 0.15.8 (`Job.ShortRun`, `InProcessEmitToolchain`, `[MemoryDiagnoser]`).
 
@@ -96,7 +96,7 @@ flowchart LR
 - **Result:** PEXT is consistently fastest (~1.00 ns for rooks/bishops, `1.51 ns` for queens), as it is essentially Fancy Magic implemented in dedicated hardware on Zen 3+.
 - **Trade-off:** Fancy Magic beats Plain Magic on both speed and memory — faster lookups despite the per-square offset add, while using ~2.74x less RAM (`861,184` vs. `2,359,296` bytes), which fits much better in CPU cache.
 - **Hardware caveat (microcode `PEXT` trap):** `Bmi2.X64.IsSupported` only checks instruction support, not hardware speed. On older AMD **Zen 1 / Zen+ / Zen 2** CPUs (Ryzen 1000–3000), `PEXT` is implemented in ~18-cycle microcode instead of dedicated 3-cycle silicon (Intel Haswell+ and AMD Zen 3+), making **Fancy Magic** significantly faster than `PEXT` on those processors.
-- **Next:** Zobrist hashing, draw/mate detection, and `BuiltInEnginePlayer` (Negamax, Alpha-Beta, Quiescence, Transposition Table, tapered PST).
+- **Next:** `ChessArena.Application` (`EloCalculator`, `GameSession` with clocks/increment, `MatchmakingService`, bounded `Channel<MatchJob>`, LINQ stats).
 
 ## Roadmap
 
@@ -105,7 +105,7 @@ flowchart LR
 - [x] Day 3: Hybrid flat `ulong[12]` bitboard + `byte[64]` mailbox `Board`, `Square` enum, FEN parser & xUnit tests (`21/21` passing)
 - [x] Day 4: Attack tables (Knights/Kings/Pawns), sliding attack lookups (Lazy, PEXT, Plain Magic, Fancy Magic) with BMI2 guard, exhaustive occupancy tests, BenchmarkDotNet suite, and `IsSquareAttacked`
 - [x] Day 5: Complete zero-allocation `Span<Move>` pseudo-legal `MoveGenerator`, `UndoState`, branchless 64-byte `CastlingMask`, `MakeMove` / `UnmakeMove`, and `Perft` verification — Startpos Depth 5 (`4,865,609`) & Kiwipete Depth 4 (`4,085,603`) passing on first run (`55/55` in `1 s`)
-- [ ] Zobrist hashing, draw/checkmate rules & built-in Alpha-Beta / Quiescence / TT engine (`IMoveProvider`)
-- [ ] `GameSession`, bounded `Channel<MatchJob>`, `MatchWorker`, SignalR `GameHub`
+- [x] Day 6: Completed `ChessArena.Domain` — incremental O(1) Zobrist hashing (`Zobrist.cs`), FIDE `GameRules` (checkmate, stalemate, 50-move, 3-fold, insufficient material), `Evaluator` (material + PSTs), `IMoveProvider` Strategy interface, and `BuiltInEnginePlayer` (Iterative Deepening, Negamax, Alpha-Beta, MVV-LVA, Quiescence, Transposition Table) — `67/67` passing in `1 s`
+- [ ] `GameSession` (clocks + increment), `EloCalculator`, bounded `Channel<MatchJob>`, `MatchWorker`, SignalR `GameHub`
 - [ ] Two-stage Docker UCI sandbox & PostgreSQL Elo leaderboard
 - [ ] Responsive React + `react-chessboard` UI & concurrency/cache benchmarks (`BenchmarkDotNet` + Linux `perf`)

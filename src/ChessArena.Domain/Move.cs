@@ -1,5 +1,7 @@
 namespace ChessArena.Domain;
 
+// 4-bit move flags (bits 12..15 of Move): bit 2 = capture, bit 3 = promotion.
+// For promotions, low 2 bits (0..3) + 1 map directly to Knight..Queen in PieceType.
 public enum MoveFlags : byte
 {
     Quiet = 0, // 0b0000
@@ -18,6 +20,8 @@ public enum MoveFlags : byte
     QueenPromoCapture = 15, // 0b1111
 }
 
+// 2-byte stack-allocated move: From (0..5), To (6..11), Flags (12..15).
+// Fits 32 moves per 64-byte L1 cache line with zero heap allocations.
 public readonly record struct Move(ushort Raw)
 {
     public Move(int from, int to, MoveFlags flags = MoveFlags.Quiet)

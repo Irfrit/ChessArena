@@ -1,5 +1,7 @@
 namespace ChessArena.Domain;
 
+// Precomputed non-sliding attack tables (Knight, King, Pawn) plus lazy ray casting
+// used as the reference oracle for SliderAttacks table initialization and tests.
 public static class Attacks
 {
     private const ulong FileA = 0x0101010101010101UL;
@@ -9,7 +11,7 @@ public static class Attacks
 
     public static readonly ulong[] Knight = new ulong[64];
     public static readonly ulong[] King = new ulong[64];
-    public static readonly ulong[] Pawn = new ulong[128]; // pawn is only piece that moves depending on its side
+    public static readonly ulong[] Pawn = new ulong[128]; // [0..63] = White, [64..127] = Black
 
     private enum Dir
     {
@@ -23,6 +25,7 @@ public static class Attacks
         SW,
     }
 
+    // Shifts a bitboard 1 step; post-shift file masks drop bits that wrapped across H<->A edges.
     private static ulong Shift(ulong bb, Dir dir) =>
         dir switch
         {
@@ -67,6 +70,7 @@ public static class Attacks
 
     public static ulong GetPawnAttacks(Color color, int sq) => Pawn[(int)color * 64 + sq];
 
+    // Walks a single ray until board edge or first blocker (blocker square is included in attacks).
     private static ulong GenerateRay(int sq, ulong occupied, Dir dir)
     {
         ulong attacks = 0;

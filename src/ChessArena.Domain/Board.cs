@@ -2,11 +2,13 @@ using System.Numerics;
 
 namespace ChessArena.Domain;
 
+// Stack-only snapshot of the 4 fields irreversibly overwritten by MakeMove.
 public readonly record struct UndoState(
     byte CapturedPieces,
     CastlingRights Castling,
     int EnPassantSquare,
-    int HalfmoveClock
+    int HalfmoveClock,
+    ulong Hash
 );
 
 public sealed class Board
@@ -14,9 +16,10 @@ public sealed class Board
     public const byte Empty = 255;
     public const string StartFen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 
-    public readonly ulong[] Bitboards = new ulong[12]; // index = (int)color * 6 + (int)type;
-    public readonly ulong[] Occupancies = new ulong[3]; // white, black, all;
-    public readonly byte[] Mailbox = new byte[64];
+    // Flat 12-entry piece bitboards (2 L1 cache lines, no jagged-array pointer chasing).
+    public readonly ulong[] Bitboards = new ulong[12]; // index = (int)color * 6 + (int)type
+    public readonly ulong[] Occupancies = new ulong[3]; // 0 = White, 1 = Black, 2 = All
+    public readonly byte[] Mailbox = new byte[64]; // O(1) square -> piece index (or Empty)
 
     public Color SideToMove { get; set; }
     public CastlingRights Castling { get; set; }
@@ -24,21 +27,26 @@ public sealed class Board
     public int HalfmoveClock { get; set; }
     public int FullmoveNumber { get; set; }
 
+    public ulong Hash { get; set; }
+
     private static readonly CastlingRights[] CastlingMask = new CastlingRights[64];
 
     public Board()
     {
         Array.Fill(Mailbox, Empty);
+        Hash = Zobrist.CastlingKeys[0];
     }
 
     public void PutPiece(Color color, PieceType type, int sq)
     {
-        ulong bit = 1UL << sq; //
+        ulong bit = 1UL << sq;
         int idx = (int)color * 6 + (int)type;
         Bitboards[idx] |= bit;
         Occupancies[(int)color] |= bit;
         Occupancies[2] |= bit;
         Mailbox[sq] = (byte)idx;
+
+        Hash ^= Zobrist.PieceKeys[idx * 64 + sq];
     }
 
     public void RemovePiece(int sq)
@@ -54,6 +62,8 @@ public sealed class Board
         Occupancies[color] &= mask;
         Occupancies[2] &= mask;
         Mailbox[sq] = Empty;
+
+        Hash ^= Zobrist.PieceKeys[idx * 64 + sq];
     }
 
     public static Board FromFen(string fen = StartFen)
@@ -112,6 +122,8 @@ public sealed class Board
         if (parts.Length > 5)
             board.FullmoveNumber = int.Parse(parts[5]);
 
+        board.Hash = Zobrist.ComputeHash(board);
+
         return board;
     }
 
@@ -129,6 +141,7 @@ public sealed class Board
         CastlingMask[(int)Square.H8] &= ~CastlingRights.BlackKing;
     }
 
+    // Mutates board in place; returns false (and auto-unmakes) if the move leaves our own king in check.
     public bool MakeMove(Move move, out UndoState undo)
     {
         int from = move.From;
@@ -139,7 +152,7 @@ public sealed class Board
         PieceType movingType = (PieceType)(Mailbox[from] % 6);
         byte capturedIdx = Mailbox[to];
 
-        undo = new UndoState(capturedIdx, Castling, EnPassantSquare, HalfmoveClock);
+        undo = new UndoState(capturedIdx, Castling, EnPassantSquare, HalfmoveClock, Hash);
 
         RemovePiece(from);
 
@@ -182,9 +195,19 @@ public sealed class Board
             }
         }
 
+        Hash ^= Zobrist.CastlingKeys[(int)Castling];
         Castling &= CastlingMask[from] & CastlingMask[to];
+        Hash ^= Zobrist.CastlingKeys[(int)Castling];
+
+        if (EnPassantSquare != -1)
+            Hash ^= Zobrist.EnPassantFileKeys[EnPassantSquare % 8];
         EnPassantSquare =
             flags == MoveFlags.DoublePawnPush ? (us == Color.White ? from + 8 : from - 8) : -1;
+        if (EnPassantSquare != -1)
+            Hash ^= Zobrist.EnPassantFileKeys[EnPassantSquare % 8];
+
+        Hash ^= Zobrist.SideKey;
+
         HalfmoveClock = (movingType == PieceType.Pawn || move.IsCapture) ? 0 : HalfmoveClock + 1;
         if (us == Color.Black)
             FullmoveNumber++;
@@ -200,6 +223,7 @@ public sealed class Board
         return true;
     }
 
+    // Exact inverse of MakeMove using the saved UndoState snapshot.
     public void UnmakeMove(Move move, in UndoState undo)
     {
         Color them = SideToMove;
@@ -255,5 +279,6 @@ public sealed class Board
                 PutPiece(us, PieceType.Rook, (int)Square.A8);
             }
         }
+        Hash = undo.Hash;
     }
 }
