@@ -89,7 +89,7 @@ Measured on **AMD Ryzen 7 5700X** (Zen 3, hardware `BMI2`/`PEXT`), **.NET 11**, 
 ## Running Locally
 
 ```bash
-# Run all unit, Perft, Zobrist, GameRules, Engine, and Elo tests (70/70 passing in ~1 s)
+# Run all unit, Perft, Zobrist, GameRules, Engine, Elo, and GameSession tests (73/73 passing in ~1 s)
 dotnet test -c Release
 
 # Run the sliding-attack BenchmarkDotNet suite
@@ -101,7 +101,7 @@ dotnet run -c Release --project benchmarks/ChessArena.Benchmarks
 - [x] **Architecture & Solution Setup:** Runtime diagram, 6-project `.NET 11` Clean Architecture solution
 - [x] **Core Domain & Move Generation:** 2-byte `Move`, hybrid bitboard+mailbox `Board`, FEN parser, attack tables (Lazy, PEXT, Plain & Fancy Magic), zero-alloc `MoveGenerator`, `MakeMove`/`UnmakeMove`, `Perft` (Startpos D5 & Kiwipete D4)
 - [x] **Rules & Built-in Engine:** Incremental Zobrist hashing, FIDE `GameRules`, `Evaluator` (material + PSTs), `IMoveProvider`, `BuiltInEnginePlayer` (Alpha-Beta, MVV-LVA, Quiescence, Transposition Table) — `67/67` tests passing
-- [ ] **Application Layer (in progress):** `TimeControl` & `EloCalculator` done (`70/70` tests passing); next: `GameSession` (clocks + increment), `MoveProviderFactory`, bounded `Channel<MatchJob>`, LINQ leaderboard & match statistics
+- [ ] **Application Layer (in progress):** `TimeControl`, `EloCalculator`, `GameSession` (clocks + increment + Observer events), `MoveProviderFactory` (Factory + DI), and bounded `MatchQueue` (`Channel<MatchJob>`) done (`73/73` passing); next: LINQ `LeaderboardService`
 - [ ] **Infrastructure Layer:** EF Core + PostgreSQL migrations, crash recovery, two-stage Docker `UciDockerBotPlayer`
 - [ ] **API & Frontend:** REST API + JWT + SignalR `GameHub` + `MatchWorker` + **Svelte 5 + `chessground`** UI
 - [ ] **Final Benchmarks:** Naive vs. Bitboard move gen, `lock` vs. `Channel`, and Linux `perf stat` cache analysis

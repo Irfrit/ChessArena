@@ -1,0 +1,44 @@
+using ChessArena.Domain;
+
+namespace ChessArena.Application;
+
+public enum PlayerKind : byte
+{
+    BuiltInEngine,
+    DockerBot,
+    Human,
+}
+
+public sealed record PlayerSpec(PlayerKind Kind, string? DockerImageTag = null, int MaxDepth = 6);
+
+public interface IUciBotFactory
+{
+    public IMoveProvider Create(string dockerImageTag);
+}
+
+public interface IMoveProviderFactory
+{
+    public IMoveProvider Create(PlayerSpec player);
+}
+
+public sealed class MoveProviderFactory(IUciBotFactory uciBotFactory) : IMoveProviderFactory
+{
+    public IMoveProvider Create(PlayerSpec spec)
+    {
+        switch (spec.Kind)
+        {
+            case PlayerKind.BuiltInEngine:
+                return new BuiltInEnginePlayer(spec.MaxDepth);
+            case PlayerKind.DockerBot:
+                if (string.IsNullOrWhiteSpace(spec.DockerImageTag))
+                {
+                    throw new ArgumentException("DockerImageTag is required.", nameof(spec));
+                }
+                return uciBotFactory.Create(spec.DockerImageTag);
+            case PlayerKind.Human:
+                throw new NotSupportedException("Human provide is not wired yet");
+            default:
+                throw new ArgumentOutOfRangeException(nameof(spec.Kind));
+        }
+    }
+}
