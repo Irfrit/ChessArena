@@ -50,4 +50,14 @@ public class BoardTests
 
         //Then
     }
+
+    [Fact]
+    public void ToFen_RoundTrips_StartPosAndKiwipete()
+    {
+        Assert.Equal(Board.StartFen, Board.FromFen().ToFen());
+
+        const string kiwipete =
+            "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1";
+        Assert.Equal(kiwipete, Board.FromFen(kiwipete).ToFen());
+    }
 }

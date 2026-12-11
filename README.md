@@ -116,7 +116,7 @@ Measured with **.NET 11**, **BenchmarkDotNet 0.15.8** (`Job.ShortRun`, `InProces
 ## Running Locally
 
 ```bash
-# Run all unit, Perft, Zobrist, GameRules, Engine, Application, and EF Core tests (78/78 passing in ~1 s)
+# Run all unit, Perft, Zobrist, GameRules, Engine, Application, EF Core, and UCI tests (81/81 passing in ~1 s)
 dotnet test -c Release
 
 # Run the sliding-attack BenchmarkDotNet suite
@@ -129,6 +129,6 @@ dotnet run -c Release --project benchmarks/ChessArena.Benchmarks
 - [x] **Core Domain & Move Generation:** 2-byte `Move`, hybrid bitboard+mailbox `Board`, FEN parser, attack tables (Lazy, PEXT, Plain & Fancy Magic), zero-alloc `MoveGenerator`, `MakeMove`/`UnmakeMove`, `Perft` (Startpos D5 & Kiwipete D4)
 - [x] **Rules & Built-in Engine:** Incremental Zobrist hashing, FIDE `GameRules`, `Evaluator` (material + PSTs), `IMoveProvider`, `BuiltInEnginePlayer` (Alpha-Beta, MVV-LVA, Quiescence, Transposition Table) — `67/67` tests passing
 - [x] **Application Layer:** `TimeControl`, `EloCalculator`, `GameSession` (clocks + increment + Observer events), `MoveProviderFactory` (Factory + DI), bounded `MatchQueue` (`Channel<MatchJob>`), and LINQ `LeaderboardService` (`76/76` tests passing)
-- [ ] **Infrastructure Layer (in progress):** EF Core `Entities`, `AppDbContext`, `MatchRepository` (atomic Elo transactions + crash recovery), and SQLite integration tests done (`78/78` passing); next: UCI protocol parser and two-stage Docker `UciDockerBotPlayer`
+- [x] **Infrastructure Layer:** EF Core PostgreSQL/SQLite (`Entities`, `AppDbContext`, `MatchRepository` atomic Elo transactions + crash recovery), `Board.ToFen()`, `UciProtocol`, and hardened Docker `UciDockerBotPlayer` + `DockerUciBotFactory` (`81/81` passing)
 - [ ] **API & Frontend:** REST API + JWT + SignalR `GameHub` + `MatchWorker` + **Svelte 5 + `chessground`** UI
 - [ ] **Final Benchmarks:** Naive vs. Bitboard move gen, `lock` vs. `Channel`, and Linux `perf stat` cache analysis

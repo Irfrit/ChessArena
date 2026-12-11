@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Text;
 
 namespace ChessArena.Domain;
 
@@ -280,5 +281,70 @@ public sealed class Board
             }
         }
         Hash = undo.Hash;
+    }
+
+    public string ToFen()
+    {
+        var sb = new StringBuilder(80);
+        for (int rank = 7; rank >= 0; rank--)
+        {
+            int empty = 0;
+            for (int file = 0; file < 8; file++)
+            {
+                int sq = rank * 8 + file;
+                byte idx = Mailbox[sq];
+                if (idx == Empty)
+                {
+                    empty++;
+                }
+                else
+                {
+                    if (empty > 0)
+                    {
+                        sb.Append(empty);
+                        empty = 0;
+                    }
+                    char pieceChar = (char)("PNBRQKpnbrqk"[(int)idx]);
+                    sb.Append(pieceChar);
+                }
+            }
+            if (empty > 0)
+            {
+                sb.Append(empty);
+            }
+            if (rank > 0)
+            {
+                sb.Append('/');
+            }
+        }
+
+        sb.Append(SideToMove == Color.White ? " w " : " b ");
+
+        if (Castling == CastlingRights.None)
+        {
+            sb.Append('-');
+        }
+        else
+        {
+            if ((Castling & CastlingRights.WhiteKing) != 0)
+                sb.Append('K');
+            if ((Castling & CastlingRights.WhiteQueen) != 0)
+                sb.Append('Q');
+            if ((Castling & CastlingRights.BlackKing) != 0)
+                sb.Append('k');
+            if ((Castling & CastlingRights.BlackQueen) != 0)
+                sb.Append('q');
+        }
+
+        sb.Append(' ');
+        sb.Append(
+            EnPassantSquare == -1
+                ? "-"
+                : $"{(char)('a' + (EnPassantSquare % 8))}{(char)('1' + (EnPassantSquare / 8))}"
+        );
+
+        sb.Append($" {HalfmoveClock} {FullmoveNumber}");
+
+        return sb.ToString();
     }
 }

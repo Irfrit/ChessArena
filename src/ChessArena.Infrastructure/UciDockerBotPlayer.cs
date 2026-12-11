@@ -1,0 +1,113 @@
+namespace ChessArena.Infrastructure;
+
+using System.Diagnostics;
+using ChessArena.Application;
+using ChessArena.Domain;
+
+public sealed class DockerUciBotFactory : IUciBotFactory
+{
+    public IMoveProvider Create(string dockerImageTag) => new UciDockerBotPlayer(dockerImageTag);
+}
+
+public sealed class UciDockerBotPlayer(string dockerImageTag) : IMoveProvider, IAsyncDisposable
+{
+    private Process? _process;
+    private bool _initialized;
+
+    private async Task EnsureStartedAsync(CancellationToken ct)
+    {
+        if (_initialized)
+            return;
+
+        var psi = new ProcessStartInfo("docker")
+        {
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+        string[] args =
+        [
+            "run",
+            "--rm",
+            "-i",
+            "--network",
+            "none",
+            "--memory=256m",
+            "--memory-swap=256m",
+            "--cpus=1",
+            "--pids-limit=32",
+            "--read-only",
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges",
+            dockerImageTag,
+        ];
+
+        foreach (string arg in args)
+            psi.ArgumentList.Add(arg);
+
+        _process =
+            Process.Start(psi)
+            ?? throw new InvalidOperationException("Failed to start Docker container.");
+
+        await _process.StandardInput.WriteLineAsync("uci".AsMemory(), ct);
+        await _process.StandardInput.FlushAsync(ct);
+        while (
+            await _process.StandardOutput.ReadLineAsync(ct) is string line && line.Trim() != "uciok"
+        ) { }
+
+        await _process.StandardInput.WriteLineAsync("isready".AsMemory(), ct);
+        await _process.StandardInput.FlushAsync(ct);
+        while (
+            await _process.StandardOutput.ReadLineAsync(ct) is string line
+            && line.Trim() != "readyok"
+        ) { }
+
+        _initialized = true;
+    }
+
+    public async Task<Move> GetBestMoveAsync(
+        Board board,
+        ReadOnlyMemory<ulong> positionHistory,
+        TimeSpan remainingTime,
+        TimeSpan increment,
+        CancellationToken ct = default
+    )
+    {
+        await EnsureStartedAsync(ct);
+
+        long ms = Math.Max(1, (long)remainingTime.TotalMilliseconds);
+        long incMs = (long)increment.TotalMilliseconds;
+
+        await _process!.StandardInput.WriteLineAsync(
+            $"position fen {board.ToFen()}".AsMemory(),
+            ct
+        );
+        await _process.StandardInput.WriteLineAsync(
+            $"go wtime {ms} btime {ms} winc {incMs} binc {incMs}".AsMemory(),
+            ct
+        );
+        await _process.StandardInput.FlushAsync(ct);
+
+        while (await _process.StandardOutput.ReadLineAsync(ct) is string line)
+        {
+            if (UciProtocol.ParseBestMoveLine(line) is string uci)
+            {
+                return UciProtocol.ParseUci(uci, board) ?? default;
+            }
+        }
+
+        return default;
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        if (_process is not null && !_process.HasExited)
+        {
+            _process.Kill();
+            _process.Dispose();
+        }
+        return ValueTask.CompletedTask;
+    }
+}
