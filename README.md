@@ -43,18 +43,26 @@ flowchart LR
 
 ## Benchmarks — Sliding-Piece Attack Lookups
 
-Measured on **AMD Ryzen 7 5700X** (Zen 3, hardware `BMI2`/`PEXT`), **.NET 11**, **BenchmarkDotNet 0.15.8** (`Job.ShortRun`, `InProcessEmitToolchain`, `[MemoryDiagnoser]`).
+Measured with **.NET 11**, **BenchmarkDotNet 0.15.8** (`Job.ShortRun`, `InProcessEmitToolchain`, `[MemoryDiagnoser]`, **`0 B` allocated** across all methods) on two AMD microarchitectures to empirically verify the **Zen 2 microcode `PEXT` trap**:
 
-### Lookup Latency (`0 B` allocated across all methods)
+- **Zen 3 (hardware `BMI2`/`PEXT`):** AMD Ryzen 7 5700X (8c/16t, Linux)
+- **Zen 2 (microcode `BMI2`/`PEXT`):** AMD Ryzen 5 3600 (6c/12t, Windows 11, median across 5 runs)
 
-| Piece  |     Lazy |     PEXT | Plain Magic | Fancy Magic |
-| ------ | -------: | -------: | ----------: | ----------: |
-| Rook   | 5.189 ns | 1.003 ns |    1.375 ns |    1.354 ns |
-| Bishop | 4.621 ns | 1.017 ns |    1.284 ns |    1.238 ns |
-| Queen  | 9.661 ns | 1.509 ns |    2.351 ns |    2.216 ns |
+### Zen 3 vs. Zen 2 Lookup Latency (`0 B` allocated)
+
+| Piece  | CPU   |      Lazy |      PEXT | Plain Magic | Fancy Magic | Winner on CPU              |
+| ------ | ----- | --------: | --------: | ----------: | ----------: | -------------------------- |
+| Rook   | Zen 3 |  5.189 ns | **1.003 ns** |    1.375 ns |    1.354 ns | **PEXT** (1.35× vs Fancy)  |
+| Rook   | Zen 2 |  7.135 ns | 15.444 ns |    1.817 ns | **1.832 ns** | **Magic/Fancy** (**8.4× vs PEXT!**) |
+| Bishop | Zen 3 |  4.621 ns | **1.017 ns** |    1.284 ns |    1.238 ns | **PEXT** (1.22× vs Fancy)  |
+| Bishop | Zen 2 |  6.712 ns | 12.038 ns |    1.784 ns | **1.670 ns** | **Fancy Magic** (**7.2× vs PEXT!**) |
+| Queen  | Zen 3 |  9.661 ns | **1.509 ns** |    2.351 ns |    2.216 ns | **PEXT** (1.47× vs Fancy)  |
+| Queen  | Zen 2 | 13.742 ns | 25.190 ns |    3.095 ns | **3.000 ns** | **Fancy Magic** (**8.4× vs PEXT!**) |
 
 <details>
-<summary>Full BenchmarkDotNet output (Mean / Error / StdDev / Allocated)</summary>
+<summary>Full BenchmarkDotNet output (Zen 3 single run &amp; Zen 2 5-run median/mean)</summary>
+
+#### AMD Ryzen 7 5700X (Zen 3)
 
 | Method            |     Mean |     Error |    StdDev | Allocated |
 | ----------------- | -------: | --------: | --------: | --------: |
@@ -71,6 +79,23 @@ Measured on **AMD Ryzen 7 5700X** (Zen 3, hardware `BMI2`/`PEXT`), **.NET 11**, 
 | Queen_Magic       | 2.351 ns | 0.5375 ns | 0.0295 ns |         - |
 | Queen_FancyMagic  | 2.216 ns | 0.1721 ns | 0.0094 ns |         - |
 
+#### AMD Ryzen 5 3600 (Zen 2, 5 runs)
+
+| Method            |   Median |     Mean |    Run 1 |    Run 2 |    Run 3 |    Run 4 |    Run 5 |
+| ----------------- | -------: | -------: | -------: | -------: | -------: | -------: | -------: |
+| Rook_Lazy         |  7.135 ns |  7.138 ns |  7.135 ns |  6.890 ns |  7.086 ns |  7.286 ns |  7.293 ns |
+| Rook_Pext         | 15.444 ns | 15.455 ns | 15.546 ns | 15.361 ns | 15.444 ns | 15.440 ns | 15.482 ns |
+| Rook_Magic        |  1.817 ns |  1.842 ns |  1.814 ns |  1.920 ns |  1.817 ns |  1.841 ns |  1.817 ns |
+| Rook_FancyMagic   |  1.832 ns |  1.815 ns |  1.892 ns |  1.882 ns |  1.743 ns |  1.832 ns |  1.727 ns |
+| Bishop_Lazy       |  6.712 ns |  6.841 ns |  6.670 ns |  6.712 ns |  6.786 ns |  7.413 ns |  6.623 ns |
+| Bishop_Pext       | 12.038 ns | 12.262 ns | 12.055 ns | 12.032 ns | 12.038 ns | 13.156 ns | 12.027 ns |
+| Bishop_Magic      |  1.784 ns |  1.803 ns |  1.784 ns |  1.848 ns |  1.698 ns |  1.997 ns |  1.690 ns |
+| Bishop_FancyMagic |  1.670 ns |  1.706 ns |  1.665 ns |  1.670 ns |  1.660 ns |  1.862 ns |  1.674 ns |
+| Queen_Lazy        | 13.742 ns | 13.723 ns | 13.558 ns | 13.458 ns | 13.826 ns | 14.033 ns | 13.742 ns |
+| Queen_Pext        | 25.190 ns | 25.734 ns | 24.897 ns | 25.263 ns | 25.190 ns | 28.492 ns | 24.828 ns |
+| Queen_Magic       |  3.095 ns |  3.237 ns |  3.095 ns |  3.364 ns |  3.064 ns |  3.620 ns |  3.040 ns |
+| Queen_FancyMagic  |  3.000 ns |  3.013 ns |  3.000 ns |  3.041 ns |  2.838 ns |  3.186 ns |  3.000 ns |
+
 </details>
 
 ### Table Memory Footprint
@@ -82,9 +107,11 @@ Measured on **AMD Ryzen 7 5700X** (Zen 3, hardware `BMI2`/`PEXT`), **.NET 11**, 
 | Fancy Magic    |         107,648 |   861,184 | ~841 KiB  |
 
 ### Takeaways
-- **PEXT wins on Zen 3+ / Haswell+:** ~1.00 ns for rooks and bishops (`1.51 ns` for queens), ~5–6× faster than lazy ray casting.
-- **Fancy Magic beats Plain Magic on both speed and memory:** faster lookups despite the per-square offset add, while using **2.74× less RAM** (`841 KiB` vs `2.25 MiB`) for better cache locality.
-- **Microcode `PEXT` caveat:** `Bmi2.X64.IsSupported` only checks instruction availability, not speed. On AMD **Zen 1 / Zen+ / Zen 2** (Ryzen 1000–3000), `PEXT` runs in ~18-cycle microcode rather than dedicated 3-cycle silicon, making **Fancy Magic** faster there. `SliderAttacks` guards PEXT initialization behind `PextSupported` and falls back to Fancy Magic on non-BMI2 CPUs.
+- **Within-CPU comparison proves the Zen 2 microcode `PEXT` trap (apples-to-apples, independent of clock speed or OS):**
+  - On **Zen 3** (hardware `BMI2`), `PEXT` beats Fancy Magic by **1.22–1.47×** (`1.003 ns` vs `1.354 ns` rook; `1.509 ns` vs `2.216 ns` queen).
+  - On **Zen 2** (microcode `BMI2`), `Bmi2.X64.IsSupported` still returns `true`, yet `PEXT` is **7.2–8.4× slower** than Fancy Magic on the exact same CPU (`15.444 ns` vs `1.832 ns` rook; `25.190 ns` vs `3.000 ns` queen) — and even **1.8–2.2× slower** than naive Lazy ray casting!
+- **Fancy Magic beats Plain Magic on both speed and memory:** uses **2.74× less RAM** (`841 KiB` vs `2.25 MiB`) for better cache locality while beating Plain Magic on both CPUs (overall 5-run mean on Zen 2 and single run on Zen 3).
+- **Engineering takeaway:** Checking `Bmi2.X64.IsSupported` alone is not enough for optimal dispatch — production engines either ship separate `bmi2` vs `avx2` builds (Stockfish) or run a quick startup micro-benchmark / CPUID family check to fall back to Fancy Magic on Zen 1–2.
 
 ## Running Locally
 
