@@ -13,6 +13,8 @@ public readonly record struct MovePlayedEvent(
     int Ply
 );
 
+// Runs a match between any two IMoveProvider implementations (built-in engine, Docker bot, or human).
+// Enforces clocks with Stopwatch, rejects illegal bot moves, and notifies SignalR/tests via events.
 public sealed class GameSession
 {
     private IMoveProvider _white;
@@ -81,6 +83,7 @@ public sealed class GameSession
                 );
             }
 
+            // Linked CTS cancels if either the server shuts down (ct) or this player's clock runs out.
             using var moveCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             moveCts.CancelAfter(remaining);
 
@@ -97,6 +100,7 @@ public sealed class GameSession
                     moveCts.Token
                 );
             }
+            // Only flag on time if the clock expired -- let server-shutdown cancellation bubble up.
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
                 SetRemaining(side, TimeSpan.Zero);
@@ -118,6 +122,7 @@ public sealed class GameSession
                 );
             }
 
+            // Kept in a non-async helper because stackalloc Span<Move> can't cross an await boundary.
             if (!IsLegalMove(move) || !Board.MakeMove(move, out _))
             {
                 return EndGame(

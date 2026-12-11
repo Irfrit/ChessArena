@@ -9,6 +9,8 @@ public sealed class DockerUciBotFactory : IUciBotFactory
     public IMoveProvider Create(string dockerImageTag) => new UciDockerBotPlayer(dockerImageTag);
 }
 
+// Runs an untrusted UCI bot in a locked-down Docker container over stdin/stdout pipes.
+// ArgumentList avoids shell command injection; DisposeAsync force-kills the container tree.
 public sealed class UciDockerBotPlayer(string dockerImageTag) : IMoveProvider, IAsyncDisposable
 {
     private Process? _process;

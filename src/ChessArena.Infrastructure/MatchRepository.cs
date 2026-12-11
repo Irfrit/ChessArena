@@ -6,6 +6,7 @@ using Microsoft.EntityFrameworkCore;
 
 public sealed class MatchRepository(AppDbContext db)
 {
+    // Crash recovery on startup: pull any unfinished match along with moves already saved.
     public Task<List<MatchEntity>> GetUnfinishedMatchesAsync(CancellationToken ct = default)
     {
         return db
@@ -16,6 +17,7 @@ public sealed class MatchRepository(AppDbContext db)
             .ToListAsync(ct);
     }
 
+    // Read-only projection for the LINQ leaderboard -- AsNoTracking skips change-tracker overhead.
     public Task<List<PlayerRatingSnapshot>> GetRatingSnapshotsAsync(CancellationToken ct = default)
     {
         return db
@@ -51,6 +53,7 @@ public sealed class MatchRepository(AppDbContext db)
 
         match.CompletedAt = DateTime.UtcNow;
 
+        // Sort by PlayerId so two concurrent matches updating the same pair never deadlock.
         var ratings = await db
             .PlayerRatings.Where(r =>
                 (r.PlayerId == match.WhitePlayerId || r.PlayerId == match.BlackPlayerId)

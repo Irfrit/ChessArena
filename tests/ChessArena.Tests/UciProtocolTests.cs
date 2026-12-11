@@ -50,4 +50,14 @@ public class UciProtocolTests
         Assert.Equal("e2e4", UciProtocol.ParseBestMoveLine("bestmove e2e4 ponder e7e5"));
         Assert.Equal("e7e8q", UciProtocol.ParseBestMoveLine("  bestmove e7e8q  "));
     }
+
+    [Fact]
+    public async Task DockerUciBotFactory_CreatesDisposablePlayer()
+    {
+        var factory = new DockerUciBotFactory();
+        var provider = factory.Create("chessarena-bot:v1");
+
+        var dockerBot = Assert.IsType<UciDockerBotPlayer>(provider);
+        await dockerBot.DisposeAsync();
+    }
 }

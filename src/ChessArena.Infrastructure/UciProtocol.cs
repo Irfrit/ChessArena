@@ -2,6 +2,8 @@ namespace ChessArena.Infrastructure;
 
 using ChessArena.Domain;
 
+// Converts between our 2-byte Move and UCI strings ("e2e4", "e7e8q").
+// ParseUci matches against legal moves so castling/EP/capture MoveFlags come back for free.
 public static class UciProtocol
 {
     public static string SquareToAlgebraic(int sq)

@@ -17,6 +17,8 @@ public interface IMatchQueue
     IAsyncEnumerable<MatchJob> ReadAllAsync(CancellationToken ct = default);
 }
 
+// Bounded async ticket rail between HTTP requests (producers) and MatchWorker (consumer).
+// Backpressure via FullMode.Wait stops traffic spikes from eating infinite RAM.
 public sealed class MatchQueue : IMatchQueue
 {
     private readonly Channel<MatchJob> _channel;

@@ -11,6 +11,7 @@ public enum PlayerKind : byte
 
 public sealed record PlayerSpec(PlayerKind Kind, string? DockerImageTag = null, int MaxDepth = 6);
 
+// Application defines the interface, Infrastructure implements it with Docker (Dependency Inversion).
 public interface IUciBotFactory
 {
     public IMoveProvider Create(string dockerImageTag);
