@@ -75,21 +75,25 @@ flowchart LR
 
 ## Benchmarks — Sliding-Piece Attack Lookups
 
-Measured with **.NET 11**, **BenchmarkDotNet 0.15.8** (`Job.ShortRun`, `InProcessEmitToolchain`, `[MemoryDiagnoser]`, **`0 B` allocated** across all methods) on two AMD microarchitectures to empirically verify the **Zen 2 microcode `PEXT` trap**:
+Measured with **.NET 11**, **BenchmarkDotNet 0.15.8** (`Job.ShortRun`, `InProcessEmitToolchain`, `[MemoryDiagnoser]`, **`0 B` allocated** across all methods).
 
-- **Zen 3 (hardware `BMI2`/`PEXT`):** AMD Ryzen 7 5700X (8c/16t, Linux)
-- **Zen 2 (microcode `BMI2`/`PEXT`):** AMD Ryzen 5 3600 (6c/12t, Windows 11, median across 5 runs)
+The two machines below run different CPUs and OSes (Linux vs. Windows 11), so **raw nanoseconds are not compared across machines** — each table compares **lookup methods within the same machine** to isolate hardware `PEXT` vs. microcoded `PEXT`.
 
-### Zen 3 vs. Zen 2 Lookup Latency (`0 B` allocated)
+### Machine A — Hardware `BMI2`/`PEXT` (AMD Ryzen 7 5700X, Zen 3, Linux)
 
-| Piece  | CPU   |      Lazy |      PEXT | Plain Magic | Fancy Magic | Winner on CPU |
-| ------ | ----- | --------: | --------: | ----------: | ----------: | --- |
-| Rook   | Zen 3 |  5.189 ns | **1.003 ns** | 1.375 ns | 1.354 ns | **PEXT** (1.35× vs Fancy) |
-| Rook   | Zen 2 |  7.135 ns | 15.444 ns | 1.817 ns | **1.832 ns** | **Magic/Fancy** (**8.4× vs PEXT**) |
-| Bishop | Zen 3 |  4.621 ns | **1.017 ns** | 1.284 ns | 1.238 ns | **PEXT** (1.22× vs Fancy) |
-| Bishop | Zen 2 |  6.712 ns | 12.038 ns | 1.784 ns | **1.670 ns** | **Fancy Magic** (**7.2× vs PEXT**) |
-| Queen  | Zen 3 |  9.661 ns | **1.509 ns** | 2.351 ns | 2.216 ns | **PEXT** (1.47× vs Fancy) |
-| Queen  | Zen 2 | 13.742 ns | 25.190 ns | 3.095 ns | **3.000 ns** | **Fancy Magic** (**8.4× vs PEXT**) |
+| Piece  |     Lazy |         PEXT | Plain Magic | Fancy Magic | `PEXT` vs. Fancy Magic |
+| ------ | -------: | -----------: | ----------: | ----------: | --- |
+| Rook   | 5.189 ns | **1.003 ns** |    1.375 ns |    1.354 ns | **1.35× faster** |
+| Bishop | 4.621 ns | **1.017 ns** |    1.284 ns |    1.238 ns | **1.22× faster** |
+| Queen  | 9.661 ns | **1.509 ns** |    2.351 ns |    2.216 ns | **1.47× faster** |
+
+### Machine B — Microcoded `BMI2`/`PEXT` (AMD Ryzen 5 3600, Zen 2, Windows 11, 5-run median)
+
+| Piece  |      Lazy |      PEXT | Plain Magic |  Fancy Magic | `PEXT` vs. Fancy Magic |
+| ------ | --------: | --------: | ----------: | -----------: | --- |
+| Rook   |  7.135 ns | 15.444 ns |    1.817 ns | **1.832 ns** | **8.4× slower** (2.2× slower than Lazy) |
+| Bishop |  6.712 ns | 12.038 ns |    1.784 ns | **1.670 ns** | **7.2× slower** (1.8× slower than Lazy) |
+| Queen  | 13.742 ns | 25.190 ns |    3.095 ns | **3.000 ns** | **8.4× slower** (1.8× slower than Lazy) |
 
 <details>
 <summary>Full BenchmarkDotNet output (Zen 3 single run &amp; Zen 2 5-run median/mean)</summary>
