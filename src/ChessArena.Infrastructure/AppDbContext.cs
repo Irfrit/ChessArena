@@ -17,5 +17,14 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
             .IsUnique();
 
         modelBuilder.Entity<MoveEntity>().HasIndex(m => new { m.MatchId, m.Ply }).IsUnique();
+
+        modelBuilder.Entity<PlayerEntity>().HasIndex(p => p.Name).IsUnique();
+
+        modelBuilder
+            .Entity<MatchEntity>()
+            .HasMany(m => m.Moves)
+            .WithOne(m => m.Match)
+            .HasForeignKey(m => m.MatchId)
+            .OnDelete(DeleteBehavior.Cascade);
     }
 }

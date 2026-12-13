@@ -47,11 +47,31 @@ public sealed class MatchRepository(AppDbContext db)
             await db.Matches.FirstOrDefaultAsync(m => m.Id == matchId, ct)
             ?? throw new KeyNotFoundException($"Match with id {matchId} not found.");
 
+        if (match.State == MatchLifecycleState.Completed)
+            return; // already completed, nothing to do
+
         match.State = MatchLifecycleState.Completed;
 
         match.Outcome = outcome;
 
         match.CompletedAt = DateTime.UtcNow;
+
+        // Guest games are unrated: if either side is a guest (not a bot, no password), nothing to update.
+        var sides = await db
+            .Players.AsNoTracking()
+            .Where(p => p.Id == match.WhitePlayerId || p.Id == match.BlackPlayerId)
+            .Select(p => new { p.Isbot, p.PasswordHash })
+            .ToListAsync(ct);
+
+        bool involvesGuest = sides.Any(p => !p.Isbot && p.PasswordHash is null);
+
+        bool mixedtypes = sides.Any(p => p.Isbot) && sides.Any(p => !p.Isbot);
+        if (!match.IsRanked || involvesGuest || mixedtypes)
+        {
+            await db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+            return;
+        }
 
         // Sort by PlayerId so two concurrent matches updating the same pair never deadlock.
         var ratings = await db

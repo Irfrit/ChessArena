@@ -9,6 +9,7 @@ public enum MatchLifecycleState : byte
     InProgress,
     Completed,
     Aborted,
+    WaitingForOpponent,
 }
 
 public sealed class PlayerEntity
@@ -19,6 +20,11 @@ public sealed class PlayerEntity
     public string? DockerImageTag { get; set; }
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public List<PlayerRatingEntity> Rating { get; set; } = [];
+
+    public string? PasswordHash { get; set; }
+    public Guid? OwnerPlayerId { get; set; }
+
+    public string? Description { get; set; }
 }
 
 public sealed class PlayerRatingEntity
@@ -46,6 +52,9 @@ public sealed class MatchEntity
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset? CompletedAt { get; set; }
     public List<MoveEntity> Moves { get; set; } = [];
+
+    public bool IsRanked { get; set; } = true;
+    public Guid? CreatorPlayerId { get; set; }
 }
 
 public sealed class MoveEntity
@@ -54,4 +63,5 @@ public sealed class MoveEntity
     public Guid MatchId { get; set; }
     public int Ply { get; set; }
     public ushort RawMove { get; set; }
+    public MatchEntity Match { get; set; } = null!;
 }
