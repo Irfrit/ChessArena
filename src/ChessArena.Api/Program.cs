@@ -22,12 +22,16 @@ builder.Services.AddDbContext<AppDbContext>(opt =>
         opt.UseSqlite("Data Source=chessarena.db");
 });
 
-// 3. DI registrations (Singleton queue/factories, Scoped repository, Hosted MatchWorker)
+// 3. DI registrations (Singleton queue/factories/auth/registry, Scoped repository, Hosted MatchWorker)
 builder.Services.AddSingleton<IMatchQueue>(_ => new MatchQueue(256));
 builder.Services.AddSingleton<IUciBotFactory, DockerUciBotFactory>();
 builder.Services.AddSingleton<IMoveProviderFactory, MoveProviderFactory>();
+builder.Services.AddSingleton<AuthService>();
+builder.Services.AddSingleton<ActiveMatchRegistry>();
 builder.Services.AddScoped<MatchRepository>();
 builder.Services.AddHostedService<MatchWorker>();
+builder.Services.AddSingleton<MatchmakingService>();
+builder.Services.AddHostedService<InviteExpiryWorker>();
 
 // 4. SignalR, Global Exception Handling & CORS (for Svelte 5 dev server)
 builder.Services.AddSignalR();
@@ -35,7 +39,10 @@ builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
 builder.Services.AddProblemDetails();
 builder.Services.AddCors(opt =>
     opt.AddDefaultPolicy(p =>
-        p.WithOrigins("http://localhost:5173").AllowAnyHeader().AllowAnyMethod().AllowCredentials()
+        p.WithOrigins("http://localhost:5173", "http://127.0.0.1:5173", "http://10.2.0.2:5173")
+            .AllowAnyHeader()
+            .AllowAnyMethod()
+            .AllowCredentials()
     )
 );
 
@@ -43,16 +50,205 @@ var app = builder.Build();
 
 app.UseExceptionHandler();
 app.UseCors();
+app.UseStaticFiles(); // serves the built frontend (wwwroot) when published/portable
 
 // Ensure DB tables exist on startup
 using (var scope = app.Services.CreateScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
     await db.Database.EnsureCreatedAsync();
+
+    // Seed the built-in engine as a permanent bot player so nobody has to register it by hand.
+    if (!await db.Players.AnyAsync(p => p.Name == "Built-in Engine"))
+    {
+        var engine = new PlayerEntity
+        {
+            Id = Guid.NewGuid(),
+            Name = "Built-in Engine",
+            Isbot = true,
+            Description = "ChessArena's built-in C# engine (bitboards, alpha-beta + quiescence).",
+        };
+        db.Players.Add(engine);
+        foreach (TimeControlCategory cat in Enum.GetValues<TimeControlCategory>())
+            db.PlayerRatings.Add(
+                new PlayerRatingEntity
+                {
+                    Id = Guid.NewGuid(),
+                    PlayerId = engine.Id,
+                    Category = cat,
+                    Elo = 1200,
+                }
+            );
+        await db.SaveChangesAsync();
+    }
 }
 
 // 5. Minimal API Endpoints
 app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
+
+// Auth: PBKDF2 password hashing + HMAC-SHA256 signed token
+app.MapPost(
+    "/api/auth/register",
+    async (AuthRequest req, AppDbContext db, AuthService auth, CancellationToken ct) =>
+    {
+        if (
+            string.IsNullOrWhiteSpace(req.Name)
+            || string.IsNullOrWhiteSpace(req.Password)
+            || req.Password.Length < 4
+        )
+            throw new ArgumentException("Username and password (min 4 chars) are required.");
+
+        string trimmed = req.Name.Trim();
+        if (await db.Players.AnyAsync(p => p.Name == trimmed, ct))
+            throw new ArgumentException($"Username '{trimmed}' is already taken.");
+
+        var player = new PlayerEntity
+        {
+            Id = Guid.NewGuid(),
+            Name = trimmed,
+            Isbot = false,
+        };
+        player.PasswordHash = auth.HashPassword(player, req.Password);
+
+        db.Players.Add(player);
+        foreach (TimeControlCategory cat in Enum.GetValues<TimeControlCategory>())
+            db.PlayerRatings.Add(
+                new PlayerRatingEntity
+                {
+                    Id = Guid.NewGuid(),
+                    PlayerId = player.Id,
+                    Category = cat,
+                    Elo = 1200,
+                }
+            );
+
+        await db.SaveChangesAsync(ct);
+        return Results.Created(
+            $"/api/players/{player.Id}",
+            new
+            {
+                player.Id,
+                player.Name,
+                Token = auth.CreateToken(player.Id, player.Name),
+            }
+        );
+    }
+);
+
+app.MapPost(
+    "/api/auth/login",
+    async (AuthRequest req, AppDbContext db, AuthService auth, CancellationToken ct) =>
+    {
+        var player = await db.Players.FirstOrDefaultAsync(
+            p => p.Name == req.Name.Trim() && !p.Isbot,
+            ct
+        );
+        if (player is null || !auth.VerifyPassword(player, req.Password))
+            throw new UnauthorizedAccessException("Invalid username or password.");
+
+        return Results.Ok(
+            new
+            {
+                player.Id,
+                player.Name,
+                Token = auth.CreateToken(player.Id, player.Name),
+            }
+        );
+    }
+);
+
+app.MapPost(
+    "/api/auth/guest",
+    async (AppDbContext db, AuthService auth, CancellationToken ct) =>
+    {
+        var (player, token) = await PlayerFactory.CreateGuestAsync(db, auth, "Guest", ct);
+        return Results.Ok(
+            new
+            {
+                player.Id,
+                player.Name,
+                Token = token,
+            }
+        );
+    }
+);
+
+// Logged-in users can register bots that anyone can challenge
+app.MapPost(
+    "/api/bots",
+    async (
+        CreateBotRequest req,
+        HttpRequest http,
+        AppDbContext db,
+        AuthService auth,
+        CancellationToken ct
+    ) =>
+    {
+        string? bearer = http.Headers.Authorization.FirstOrDefault()?.Replace("Bearer ", "");
+        var caller =
+            auth.ValidateToken(bearer ?? "")
+            ?? throw new UnauthorizedAccessException("Login required.");
+
+        if (string.IsNullOrWhiteSpace(req.Name))
+            throw new ArgumentException("Bot name is required.");
+
+        string? dockerImageTag = string.IsNullOrWhiteSpace(req.DockerImageTag)
+            ? null
+            : req.DockerImageTag.Trim();
+        if (!string.IsNullOrWhiteSpace(req.SourceCode))
+        {
+            string Language = PastedBotBuilder.NormalizeLanguage(req.Language);
+            var built = await PastedBotBuilder.BuildAsync(Language, req.SourceCode, ct);
+            dockerImageTag = built.Tag;
+        }
+
+        var bot = new PlayerEntity
+        {
+            Id = Guid.NewGuid(),
+            Name = req.Name.Trim(),
+            Isbot = true,
+            DockerImageTag = dockerImageTag,
+            Description = string.IsNullOrWhiteSpace(req.Description)
+                ? null
+                : req.Description.Trim(),
+            OwnerPlayerId = caller.PlayerId,
+        };
+
+        db.Players.Add(bot);
+        foreach (TimeControlCategory cat in Enum.GetValues<TimeControlCategory>())
+            db.PlayerRatings.Add(
+                new PlayerRatingEntity
+                {
+                    Id = Guid.NewGuid(),
+                    PlayerId = bot.Id,
+                    Category = cat,
+                    Elo = 1200,
+                }
+            );
+
+        await db.SaveChangesAsync(ct);
+        return Results.Created(
+            $"/api/players/{bot.Id}",
+            new
+            {
+                bot.Id,
+                bot.Name,
+                bot.Isbot,
+                bot.DockerImageTag,
+                bot.Description,
+                bot.OwnerPlayerId,
+            }
+        );
+    }
+);
+
+app.MapGet(
+    "/api/matches/live",
+    (ActiveMatchRegistry registry) =>
+        Results.Ok(
+            registry.ListAll().Select(m => m.GetCachedSnapshot()).Where(s => s is not null).ToList()
+        )
+);
 
 app.MapPost(
     "/api/players",
@@ -106,6 +302,7 @@ app.MapGet(
                 p.Name,
                 p.Isbot,
                 p.DockerImageTag,
+                p.Description,
             })
             .ToListAsync(ct)
 );
@@ -157,6 +354,271 @@ app.MapPost(
     }
 );
 
+app.MapPost(
+    "/api/matches/invite",
+    async (CreateInviteRequest req, AppDbContext db, AuthService auth, CancellationToken ct) =>
+    {
+        if (req.InitialSeconds <= 0 || req.IncrementSeconds < 0)
+            throw new ArgumentException("Invalid time control.");
+
+        string choice = (req.ColorChoice ?? "random").Trim().ToLowerInvariant();
+        if (choice is not ("white" or "black" or "random"))
+            throw new ArgumentException("ColorChoice must be white, black or random.");
+
+        // Creator: your account if the token resolves to a real player, otherwise a fresh guest.
+        Guid creatorId;
+        string creatorToken;
+        var caller = PlayerFactory.TryResolveUser(auth, req.Token);
+        if (caller is not null && await db.Players.AnyAsync(p => p.Id == caller.Value.PlayerId, ct))
+        {
+            creatorId = caller.Value.PlayerId;
+            creatorToken = req.Token!;
+        }
+        else
+        {
+            var (guest, token) = await PlayerFactory.CreateGuestAsync(db, auth, "Guest", ct);
+            creatorId = guest.Id;
+            creatorToken = token;
+        }
+
+        bool creatorWhite = choice switch
+        {
+            "white" => true,
+            "black" => false,
+            _ => Random.Shared.Next(2) == 0,
+        };
+
+        // Placeholder holds the open seat until someone claims it in Step 4b-5.
+        var (placeholder, _) = await PlayerFactory.CreateGuestAsync(db, auth, "Guest-Invite", ct);
+
+        var tc = new TimeControl(
+            TimeSpan.FromSeconds(req.InitialSeconds),
+            TimeSpan.FromSeconds(req.IncrementSeconds)
+        );
+        var match = new MatchEntity
+        {
+            Id = Guid.NewGuid(),
+            WhitePlayerId = creatorWhite ? creatorId : placeholder.Id,
+            BlackPlayerId = creatorWhite ? placeholder.Id : creatorId,
+            Category = tc.Category,
+            InitialSecond = req.InitialSeconds,
+            IncrementSeconds = req.IncrementSeconds,
+            State = MatchLifecycleState.WaitingForOpponent,
+            IsRanked = false,
+            CreatorPlayerId = creatorId,
+        };
+        db.Matches.Add(match);
+        await db.SaveChangesAsync(ct);
+
+        return Results.Created(
+            $"/api/matches/{match.Id}",
+            new
+            {
+                MatchId = match.Id,
+                Token = creatorToken,
+                Color = creatorWhite ? "White" : "Black",
+                match.IsRanked,
+                State = match.State.ToString(),
+                Category = tc.Category.ToString(),
+            }
+        );
+    }
+);
+
+app.MapPost(
+    "/api/matches/{id:guid}/join",
+    async (
+        Guid id,
+        JoinMatchRequest? req,
+        AppDbContext db,
+        AuthService auth,
+        IMatchQueue queue,
+        CancellationToken ct
+    ) =>
+    {
+        var match =
+            await db.Matches.FirstOrDefaultAsync(m => m.Id == id, ct)
+            ?? throw new KeyNotFoundException($"Match {id} not found.");
+        if (match.State != MatchLifecycleState.WaitingForOpponent)
+            throw new ArgumentException("This match is not waiting for an opponent.");
+
+        var caller = PlayerFactory.TryResolveUser(auth, req?.Token);
+        bool callerExists =
+            caller is not null && await db.Players.AnyAsync(p => p.Id == caller.Value.PlayerId, ct);
+        if (callerExists && caller!.Value.PlayerId == match.CreatorPlayerId)
+            throw new ArgumentException(
+                "You created this invite — share the link with your opponent."
+            );
+
+        // Opponent identity: your account if logged in, otherwise a fresh guest.
+        Guid opponentId;
+        string opponentToken;
+        if (callerExists)
+        {
+            opponentId = caller!.Value.PlayerId;
+            opponentToken = req!.Token!;
+        }
+        else
+        {
+            var (guest, token) = await PlayerFactory.CreateGuestAsync(db, auth, "Guest", ct);
+            opponentId = guest.Id;
+            opponentToken = token;
+        }
+
+        // The open seat is whichever side is NOT the creator — compute before reassigning.
+        bool opponentWhite = match.CreatorPlayerId != match.WhitePlayerId;
+        Guid whiteId = opponentWhite ? opponentId : match.WhitePlayerId;
+        Guid blackId = opponentWhite ? match.BlackPlayerId : opponentId;
+
+        int updated = await db
+            .Matches.Where(m => m.Id == id && m.State == MatchLifecycleState.WaitingForOpponent)
+            .ExecuteUpdateAsync(
+                s =>
+                    s.SetProperty(m => m.WhitePlayerId, whiteId)
+                        .SetProperty(m => m.BlackPlayerId, blackId)
+                        .SetProperty(m => m.State, MatchLifecycleState.Queued),
+                ct
+            );
+
+        if (updated != 1)
+            throw new ArgumentException("This match is not waiting for an opponent.");
+
+        await queue.EnqueueAsync(
+            new MatchJob(
+                match.Id,
+                whiteId,
+                blackId,
+                new PlayerSpec(PlayerKind.Human),
+                new PlayerSpec(PlayerKind.Human),
+                new TimeControl(
+                    TimeSpan.FromSeconds(match.InitialSecond),
+                    TimeSpan.FromSeconds(match.IncrementSeconds)
+                )
+            ),
+            ct
+        );
+        return Results.Ok(
+            new
+            {
+                MatchId = match.Id,
+                Token = opponentToken,
+                Color = opponentWhite ? "White" : "Black",
+                match.IsRanked,
+            }
+        );
+    }
+);
+
+app.MapPost(
+    "/api/matchmaking",
+    async (
+        MatchmakingRequest req,
+        AppDbContext db,
+        AuthService auth,
+        MatchmakingService matchmaking,
+        IMatchQueue queue,
+        CancellationToken ct
+    ) =>
+    {
+        if (req.InitialSeconds <= 0 || req.IncrementSeconds < 0)
+            throw new ArgumentException("Invalid time control.");
+
+        var caller =
+            PlayerFactory.TryResolveUser(auth, req.Token)
+            ?? throw new UnauthorizedAccessException("Login or guest session required.");
+        var player = await db.Players.FirstOrDefaultAsync(p => p.Id == caller.PlayerId, ct);
+        if (player is null)
+            throw new UnauthorizedAccessException("Login or guest session required.");
+        // Ranked queue is accounts only — guests play unrated (invite links / vs bot).
+        if (player.PasswordHash is null)
+            throw new UnauthorizedAccessException("Ranked matchmaking requires an account.");
+
+        var tc = new TimeControl(
+            TimeSpan.FromSeconds(req.InitialSeconds),
+            TimeSpan.FromSeconds(req.IncrementSeconds)
+        );
+        int? rating = await db
+            .PlayerRatings.Where(r => r.PlayerId == player.Id && r.Category == tc.Category)
+            .Select(r => r.Elo)
+            .FirstOrDefaultAsync(ct);
+
+        var entry = new MatchmakingEntry(
+            Guid.NewGuid(),
+            player.Id,
+            player.Name,
+            req.InitialSeconds,
+            req.IncrementSeconds,
+            DateTimeOffset.UtcNow,
+            rating ?? 1200
+        );
+
+        var pairing = matchmaking.Enqueue(entry);
+        if (pairing is null)
+            return Results.Ok(new { Status = "waiting", QueueId = entry.QueueId });
+
+        var (waiting, arrived) = pairing;
+        bool arrivedWhite = Random.Shared.Next(2) == 0;
+        Guid whiteId = arrivedWhite ? arrived.PlayerId : waiting.PlayerId;
+        Guid blackId = arrivedWhite ? waiting.PlayerId : arrived.PlayerId;
+
+        var match = new MatchEntity
+        {
+            Id = Guid.NewGuid(),
+            WhitePlayerId = whiteId,
+            BlackPlayerId = blackId,
+            Category = tc.Category,
+            InitialSecond = req.InitialSeconds,
+            IncrementSeconds = req.IncrementSeconds,
+            State = MatchLifecycleState.Queued,
+            IsRanked = true,
+        };
+        db.Matches.Add(match);
+        await db.SaveChangesAsync(ct);
+        await queue.EnqueueAsync(
+            new MatchJob(
+                match.Id,
+                whiteId,
+                blackId,
+                new PlayerSpec(PlayerKind.Human),
+                new PlayerSpec(PlayerKind.Human),
+                tc
+            ),
+            ct
+        );
+        matchmaking.RecordResult(waiting.QueueId, match.Id);
+
+        return Results.Ok(
+            new
+            {
+                Status = "matched",
+                MatchId = match.Id,
+                QueueId = entry.QueueId,
+            }
+        );
+    }
+);
+
+app.MapGet(
+    "/api/matchmaking/{queueId:guid}",
+    (Guid queueId, MatchmakingService matchmaking) =>
+    {
+        if (matchmaking.TryGetResult(queueId, out Guid? matchId))
+            return Results.Ok(new { Status = "matched", MatchId = matchId });
+        if (matchmaking.IsWaiting(queueId))
+            return Results.Ok(new { Status = "waiting", QueueId = queueId });
+        return Results.Ok(new { Status = "unknown" });
+    }
+);
+
+app.MapPost(
+    "/api/matchmaking/{queueId:guid}/cancel",
+    (Guid queueId, MatchmakingService matchmaking) =>
+    {
+        matchmaking.Cancel(queueId);
+        return Results.Ok(new { Status = "cancelled" });
+    }
+);
+
 app.MapGet(
     "/api/matches/{id:guid}",
     async (Guid id, AppDbContext db, CancellationToken ct) =>
@@ -168,6 +630,21 @@ app.MapGet(
                 .FirstOrDefaultAsync(m => m.Id == id, ct)
             ?? throw new KeyNotFoundException($"Match {id} not found.");
 
+        var names = await db
+            .Players.AsNoTracking()
+            .Where(p => p.Id == match.WhitePlayerId || p.Id == match.BlackPlayerId)
+            .ToDictionaryAsync(p => p.Id, p => p.Name, ct);
+
+        var orderedMoves = match
+            .Moves.OrderBy(m => m.Ply)
+            .Select(m => new Move(m.RawMove))
+            .ToList();
+        var replay = Board.FromFen();
+        foreach (var mv in orderedMoves)
+        {
+            if (!replay.MakeMove(mv, out _))
+                break;
+        }
         return Results.Ok(
             new
             {
@@ -175,10 +652,17 @@ app.MapGet(
                 State = match.State.ToString(),
                 Outcome = match.Outcome.ToString(),
                 Category = match.Category.ToString(),
-                Moves = match
-                    .Moves.OrderBy(m => m.Ply)
-                    .Select(m => UciProtocol.ToUci(new Move(m.RawMove)))
-                    .ToList(),
+                match.IsRanked,
+                match.CreatorPlayerId,
+                match.WhitePlayerId,
+                match.BlackPlayerId,
+                WhiteName = names.GetValueOrDefault(match.WhitePlayerId, "White"),
+                BlackName = names.GetValueOrDefault(match.BlackPlayerId, "Black"),
+                match.InitialSecond,
+                match.IncrementSeconds,
+                Moves = orderedMoves.Select(m => UciProtocol.ToUci(m)).ToList(),
+                MovesSan = SanNotation.FormatGame(orderedMoves),
+                Fen = replay.ToFen(),
             }
         );
     }
@@ -203,7 +687,37 @@ app.MapGet(
 
 app.MapHub<GameHub>("/hubs/game");
 
+// SPA fallback: non-API routes serve the frontend shell (portable single-process deploy).
+app.MapFallback(async context =>
+{
+    if (
+        context.Request.Path.StartsWithSegments("/api")
+        || context.Request.Path.StartsWithSegments("/hubs")
+    )
+    {
+        context.Response.StatusCode = StatusCodes.Status404NotFound;
+        return;
+    }
+    if (!File.Exists("wwwroot/index.html"))
+    {
+        context.Response.StatusCode = StatusCodes.Status404NotFound;
+        return;
+    }
+    context.Response.ContentType = "text/html";
+    await context.Response.SendFileAsync("wwwroot/index.html");
+});
+
 app.Run();
+
+public sealed record AuthRequest(string Name, string Password);
+
+public sealed record CreateBotRequest(
+    string Name,
+    string? DockerImageTag = null,
+    string? SourceCode = null,
+    string? Language = null,
+    string? Description = null
+);
 
 public sealed record CreatePlayerRequest(
     string Name,
@@ -219,3 +733,59 @@ public sealed record CreateMatchRequest(
     PlayerSpec? White = null,
     PlayerSpec? Black = null
 );
+
+internal static class PlayerFactory
+{
+    // ValidateToken throws on malformed/expired tokens; for guest-capable flows that just means "anonymous".
+    public static (Guid PlayerId, string Name)? TryResolveUser(AuthService auth, string? token)
+    {
+        if (string.IsNullOrWhiteSpace(token))
+            return null;
+        try
+        {
+            return auth.ValidateToken(token);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public static async Task<(PlayerEntity Player, string Token)> CreateGuestAsync(
+        AppDbContext db,
+        AuthService auth,
+        string prefix,
+        CancellationToken ct
+    )
+    {
+        string name;
+        do
+        {
+            name = $"{prefix}-{Random.Shared.Next(100000):D5}";
+        } while (await db.Players.AnyAsync(p => p.Name == name, ct));
+
+        var player = new PlayerEntity
+        {
+            Id = Guid.NewGuid(),
+            Name = name,
+            Isbot = false,
+        };
+        db.Players.Add(player);
+        await db.SaveChangesAsync(ct);
+        return (player, auth.CreateToken(player.Id, player.Name));
+    }
+}
+
+// Test hook: lets WebApplicationFactory<Program> boot the API in integration tests.
+public partial class Program { }
+
+public sealed record CreateInviteRequest(
+    string? ColorChoice = null,
+    int InitialSeconds = 180,
+    int IncrementSeconds = 2,
+    string? Token = null
+);
+
+public sealed record JoinMatchRequest(string? Token = null);
+
+public sealed record MatchmakingRequest(int InitialSeconds, int IncrementSeconds, string Token);

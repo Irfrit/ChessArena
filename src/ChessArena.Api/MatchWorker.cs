@@ -13,6 +13,7 @@ public sealed class MatchWorker(
     IMoveProviderFactory providerFactory,
     IServiceScopeFactory scopeFactory,
     IHubContext<GameHub> hubContext,
+    ActiveMatchRegistry registry,
     ILogger<MatchWorker> logger
 ) : BackgroundService
 {
@@ -48,26 +49,73 @@ public sealed class MatchWorker(
             white = providerFactory.Create(job.White);
             black = providerFactory.Create(job.Black);
 
+            var players = await db
+                .Players.AsNoTracking()
+                .Where(p => p.Id == job.WhitePlayerId || p.Id == job.BlackPlayerId)
+                .ToDictionaryAsync(p => p.Id, p => p.Name, ct);
+
             var session = new GameSession(white, black, job.TimeControl, id: job.MatchId);
+            var active = new ActiveMatch(
+                job.MatchId,
+                job.WhitePlayerId,
+                job.BlackPlayerId,
+                players.GetValueOrDefault(job.WhitePlayerId, "White"),
+                players.GetValueOrDefault(job.BlackPlayerId, "Black"),
+                session,
+                white as HumanMoveProvider,
+                black as HumanMoveProvider
+            );
+            active.RefreshSnapshot(); // initial cache, built before the session starts mutating
+            registry.TryAdd(active);
             string group = job.MatchId.ToString();
 
-            session.MovePlayed += e =>
+            // Handshake released: rebroadcast a fresh snapshot so clients rebase
+            // their clocks to the true turn start (not registration time).
+            session.Started += () =>
+            {
+                lock (active.Session.BoardLock)
+                    active.RefreshSnapshot();
                 _ = hubContext
                     .Clients.Group(group)
-                    .SendAsync(
-                        "MovePlayed",
-                        new
-                        {
-                            e.GameId,
-                            Uci = UciProtocol.ToUci(e.Move),
-                            Side = e.Side.ToString(),
-                            e.WhiteRemaining,
-                            e.BlackRemaining,
-                            e.Ply,
-                            Fen = session.Board.ToFen(),
-                        },
-                        ct
-                    );
+                    .SendAsync("MatchState", active.GetCachedSnapshot(), ct);
+            };
+
+            session.TakenBack += () =>
+            {
+                lock (active.Session.BoardLock)
+                    active.RefreshSnapshot();
+                _ = hubContext
+                    .Clients.Group(group)
+                    .SendAsync("MatchState", active.GetCachedSnapshot(), ct);
+            };
+
+            session.MovePlayed += e =>
+            {
+                object payload;
+                lock (active.Session.BoardLock)
+                {
+                    active.RefreshSnapshot();
+                    payload = new
+                    {
+                        e.GameId,
+                        Uci = UciProtocol.ToUci(e.Move),
+                        e.San,
+                        Side = e.Side.ToString(),
+                        SideToMove = session.Board.SideToMove.ToString(),
+                        e.WhiteRemaining,
+                        e.BlackRemaining,
+                        e.Ply,
+                        Fen = session.Board.ToFen(),
+                        LegalDests = active.GetLegalDests(),
+                        InCheck = active.GetCheckSquare() is not null,
+                        CheckSquare = active.GetCheckSquare(),
+                        DrawOfferBy = session.DrawOfferBy?.ToString(),
+                        TakebackBy = session.TakebackBy?.ToString(),
+                        ServerNowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                    };
+                }
+                _ = hubContext.Clients.Group(group).SendAsync("MovePlayed", payload, ct);
+            };
 
             GameStatus outcome = await session.RunAsync(ct);
 
@@ -93,6 +141,7 @@ public sealed class MatchWorker(
         }
         finally
         {
+            registry.TryRemove(job.MatchId);
             if (white is IAsyncDisposable w)
                 await w.DisposeAsync();
             if (black is IAsyncDisposable b)
