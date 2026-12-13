@@ -120,6 +120,10 @@ public class AttackTests
                 SliderAttacks.GetQueenAttacksFancyMagic(sq, occ)
             );
         }
+        // Plain Magic uses fixed strides (4096 rook / 512 bishop per square, zero-padded);
+        // Fancy Magic packs variable offsets. Sizes must differ: 294,912 vs 107,648 entries.
+        Assert.Equal(294_912, SliderAttacks.PlainMagicTableLength);
+        Assert.Equal(107_648, SliderAttacks.FancyMagicTableLength);
         Assert.True(SliderAttacks.FancyMagicTableLength < SliderAttacks.PlainMagicTableLength);
     }
 

@@ -43,13 +43,16 @@ public class DatabaseTests
             Id = Guid.NewGuid(),
             Name = "Alice",
             Isbot = false,
+            PasswordHash = "test-hash",
         };
+        // Human opponent: bot-vs-human games are unrated by policy, so the Elo
+        // happy path must use two accounts to exercise rating updates.
         var bot = new PlayerEntity
         {
             Id = Guid.NewGuid(),
-            Name = "StockBot",
-            Isbot = true,
-            DockerImageTag = "bot:v1",
+            Name = "Bob",
+            Isbot = false,
+            PasswordHash = "test-hash",
         };
 
         db.Players.AddRange(alice, bot);
@@ -117,14 +120,129 @@ public class DatabaseTests
 
         Assert.Empty(await repo.GetUnfinishedMatchesAsync());
 
-        // 3. LeaderboardService ranks Alice #1 (1516) and StockBot #2 (1484)
+        // 3. LeaderboardService ranks Alice #1 (1516) and Bob #2 (1484)
         var snapshots = await repo.GetRatingSnapshotsAsync();
         var top = LeaderboardService.GetTopPlayers(snapshots, TimeControlCategory.Blitz);
         Assert.Equal(2, top.Count);
         Assert.Equal("Alice", top[0].Name);
         Assert.Equal(1516, top[0].Elo);
-        Assert.Equal("StockBot", top[1].Name);
+        Assert.Equal("Bob", top[1].Name);
         Assert.Equal(1484, top[1].Elo);
+    }
+
+    [Fact]
+    public async Task GuestMatch_CompletesWithoutChangingElo()
+    {
+        var (conn, db) = await CreateInMemoryDbAsync();
+        await using var _c = conn;
+        await using var _d = db;
+
+        var alice = new PlayerEntity
+        {
+            Id = Guid.NewGuid(),
+            Name = "Alice",
+            Isbot = false,
+            PasswordHash = "test-hash",
+        };
+        // Guests have no password and (by design) no rating rows at all.
+        var guest = new PlayerEntity { Id = Guid.NewGuid(), Name = "Guest-12345", Isbot = false };
+        db.Players.AddRange(alice, guest);
+        db.PlayerRatings.Add(
+            new PlayerRatingEntity
+            {
+                Id = Guid.NewGuid(),
+                PlayerId = alice.Id,
+                Category = TimeControlCategory.Blitz,
+                Elo = 1500,
+            }
+        );
+        var match = new MatchEntity
+        {
+            Id = Guid.NewGuid(),
+            WhitePlayerId = alice.Id,
+            BlackPlayerId = guest.Id,
+            Category = TimeControlCategory.Blitz,
+            InitialSecond = 180,
+            IncrementSeconds = 2,
+            State = MatchLifecycleState.InProgress,
+        };
+        db.Matches.Add(match);
+        await db.SaveChangesAsync();
+
+        var repo = new MatchRepository(db);
+        await repo.CompleteMatchAndUpdateEloAsync(match.Id, GameStatus.WhiteWinsByCheckmate);
+
+        var rating = await db.PlayerRatings.AsNoTracking().SingleAsync();
+        Assert.Equal(1500, rating.Elo);
+        Assert.Equal(0, rating.Wins + rating.Draws + rating.Losses);
+        Assert.Equal(
+            MatchLifecycleState.Completed,
+            (await db.Matches.AsNoTracking().SingleAsync()).State
+        );
+    }
+
+    [Fact]
+    public async Task UnrankedMatch_CompletesWithoutChangingElo()
+    {
+        var (conn, db) = await CreateInMemoryDbAsync();
+        await using var _c = conn;
+        await using var _d = db;
+
+        var alice = new PlayerEntity
+        {
+            Id = Guid.NewGuid(),
+            Name = "Alice",
+            Isbot = false,
+            PasswordHash = "test-hash",
+        };
+        var bob = new PlayerEntity
+        {
+            Id = Guid.NewGuid(),
+            Name = "Bob",
+            Isbot = false,
+            PasswordHash = "test-hash",
+        };
+        db.Players.AddRange(alice, bob);
+        db.PlayerRatings.AddRange(
+            new PlayerRatingEntity
+            {
+                Id = Guid.NewGuid(),
+                PlayerId = alice.Id,
+                Category = TimeControlCategory.Blitz,
+                Elo = 1500,
+            },
+            new PlayerRatingEntity
+            {
+                Id = Guid.NewGuid(),
+                PlayerId = bob.Id,
+                Category = TimeControlCategory.Blitz,
+                Elo = 1500,
+            }
+        );
+        var match = new MatchEntity
+        {
+            Id = Guid.NewGuid(),
+            WhitePlayerId = alice.Id,
+            BlackPlayerId = bob.Id,
+            Category = TimeControlCategory.Blitz,
+            InitialSecond = 180,
+            IncrementSeconds = 2,
+            State = MatchLifecycleState.InProgress,
+            IsRanked = false,
+        };
+        db.Matches.Add(match);
+        await db.SaveChangesAsync();
+
+        var repo = new MatchRepository(db);
+        await repo.CompleteMatchAndUpdateEloAsync(match.Id, GameStatus.BlackWinsByCheckmate);
+
+        var ratings = await db.PlayerRatings.AsNoTracking().ToListAsync();
+        Assert.All(ratings, r => Assert.Equal(1500, r.Elo));
+        Assert.All(ratings, r => Assert.Equal(0, r.Wins + r.Draws + r.Losses));
+        Assert.Equal(
+            MatchLifecycleState.Completed,
+            (await db.Matches.AsNoTracking().SingleAsync()).State
+        );
     }
 
     [Fact]

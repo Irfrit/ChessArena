@@ -1,0 +1,126 @@
+namespace ChessArena.Tests;
+
+using ChessArena.Application;
+using Xunit;
+
+public class MatchmakingServiceTests
+{
+    private static MatchmakingEntry Entry(
+        Guid playerId,
+        int initial = 180,
+        int increment = 2,
+        int elo = 1200,
+        DateTimeOffset? at = null
+    ) =>
+        new(
+            Guid.NewGuid(),
+            playerId,
+            "Player",
+            initial,
+            increment,
+            at ?? DateTimeOffset.UtcNow,
+            elo
+        );
+
+    [Fact]
+    public void Enqueue_PairsSecondArrivalWithWaitingPlayerOfSameTimeControl()
+    {
+        var service = new MatchmakingService();
+        var alice = Guid.NewGuid();
+        var bob = Guid.NewGuid();
+
+        Assert.Null(service.Enqueue(Entry(alice))); // nobody waiting -> alice queues
+        Assert.Equal(1, service.WaitingCount);
+
+        var pairing = service.Enqueue(Entry(bob));
+        Assert.NotNull(pairing);
+        Assert.Equal(alice, pairing!.Waiting.PlayerId);
+        Assert.Equal(bob, pairing.NewArrival.PlayerId);
+        Assert.Equal(0, service.WaitingCount);
+    }
+
+    [Fact]
+    public void Enqueue_DoesNotPairDifferentTimeControls()
+    {
+        var service = new MatchmakingService();
+
+        Assert.Null(service.Enqueue(Entry(Guid.NewGuid(), initial: 180, increment: 2)));
+        Assert.Null(service.Enqueue(Entry(Guid.NewGuid(), initial: 600, increment: 0)));
+        Assert.Equal(2, service.WaitingCount);
+    }
+
+    [Fact]
+    public void Enqueue_PairsClosestEloAmongWaitingOpponents()
+    {
+        var service = new MatchmakingService();
+        var low = Guid.NewGuid();
+        var mid = Guid.NewGuid();
+        var seeker = Guid.NewGuid();
+
+        service.Enqueue(Entry(low, elo: 1100));
+        service.Enqueue(Entry(mid, elo: 1250));
+
+        var pairing = service.Enqueue(Entry(seeker, elo: 1230));
+        Assert.NotNull(pairing);
+        Assert.Equal(mid, pairing!.Waiting.PlayerId);
+    }
+
+    [Fact]
+    public void Enqueue_SamePlayerRequeueingReplacesTheirTicket()
+    {
+        var service = new MatchmakingService();
+        var alice = Guid.NewGuid();
+
+        var first = Entry(alice);
+        service.Enqueue(first);
+        Assert.Null(service.Enqueue(Entry(alice))); // must not pair with herself
+        Assert.Equal(1, service.WaitingCount);
+        Assert.False(service.IsWaiting(first.QueueId)); // old ticket was replaced
+    }
+
+    [Fact]
+    public void WaitingPlayerCanPollTheirMatchResult()
+    {
+        var service = new MatchmakingService();
+        var waiting = Entry(Guid.NewGuid());
+        service.Enqueue(waiting);
+
+        Assert.True(service.IsWaiting(waiting.QueueId));
+        Assert.False(service.TryGetResult(waiting.QueueId, out Guid? before));
+        Assert.Null(before);
+
+        var matchId = Guid.NewGuid();
+        var pairing = service.Enqueue(Entry(Guid.NewGuid()));
+        Assert.NotNull(pairing);
+        service.RecordResult(waiting.QueueId, matchId);
+
+        Assert.True(service.TryGetResult(waiting.QueueId, out Guid? polled));
+        Assert.Equal(matchId, polled);
+        Assert.False(service.IsWaiting(waiting.QueueId));
+    }
+
+    [Fact]
+    public void Cancel_RemovesTicketAndResult()
+    {
+        var service = new MatchmakingService();
+        var entry = Entry(Guid.NewGuid());
+        service.Enqueue(entry);
+
+        service.Cancel(entry.QueueId);
+
+        Assert.False(service.IsWaiting(entry.QueueId));
+        Assert.Equal(0, service.WaitingCount);
+    }
+
+    [Fact]
+    public void Enqueue_ExpiresTicketsOlderThanTenMinutes()
+    {
+        var service = new MatchmakingService();
+        var stale = Entry(Guid.NewGuid(), at: DateTimeOffset.UtcNow.AddMinutes(-11));
+        service.Enqueue(stale);
+        Assert.Equal(0, service.WaitingCount); // pruned on the next operation
+
+        Assert.Null(service.Enqueue(Entry(Guid.NewGuid())));
+        Assert.Equal(1, service.WaitingCount);
+    }
+}
