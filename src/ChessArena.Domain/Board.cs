@@ -57,7 +57,7 @@ public sealed class Board
         if (idx == Empty)
             return;
 
-        int color = idx / 6;
+        int color = idx >= 6 ? 1 : 0;
         ulong mask = ~(1UL << sq);
         Bitboards[idx] &= mask;
         Occupancies[color] &= mask;
@@ -145,76 +145,138 @@ public sealed class Board
     // Mutates board in place; returns false (and auto-unmakes) if the move leaves our own king in check.
     public bool MakeMove(Move move, out UndoState undo)
     {
+        var bb = Bitboards;
+        var occ = Occupancies;
+        var mb = Mailbox;
+        var pieceKeys = Zobrist.PieceKeys;
+
         int from = move.From;
         int to = move.To;
         MoveFlags flags = move.Flags;
         Color us = SideToMove;
         Color them = us == Color.White ? Color.Black : Color.White;
-        PieceType movingType = (PieceType)(Mailbox[from] % 6);
-        byte capturedIdx = Mailbox[to];
+        int usInt = (int)us;
+        int themInt = (int)them;
 
-        undo = new UndoState(capturedIdx, Castling, EnPassantSquare, HalfmoveClock, Hash);
+        byte movingIdx = mb[from];
+        PieceType movingType = (PieceType)(movingIdx >= 6 ? movingIdx - 6 : movingIdx);
+        byte capturedIdx = mb[to];
+        ulong hash = Hash;
 
-        RemovePiece(from);
+        undo = new UndoState(capturedIdx, Castling, EnPassantSquare, HalfmoveClock, hash);
 
-        if (flags == MoveFlags.EnPassant)
+        ulong fromBit = 1UL << from;
+        ulong toBit = 1UL << to;
+
+        if (!move.IsPromotion)
         {
-            RemovePiece(us == Color.White ? to - 8 : to + 8);
+            if (flags == MoveFlags.EnPassant)
+            {
+                int epCapSq = us == Color.White ? to - 8 : to + 8;
+                byte epIdx = mb[epCapSq];
+                ulong epMask = ~(1UL << epCapSq);
+                bb[epIdx] &= epMask;
+                occ[themInt] &= epMask;
+                occ[2] &= epMask;
+                mb[epCapSq] = Empty;
+                hash ^= pieceKeys[epIdx * 64 + epCapSq];
+            }
+            else if (capturedIdx != Empty)
+            {
+                ulong toMask = ~toBit;
+                bb[capturedIdx] &= toMask;
+                occ[themInt] &= toMask;
+                occ[2] &= toMask;
+                hash ^= pieceKeys[capturedIdx * 64 + to];
+            }
+
+            // 3 XORs clear 'from' and set 'to' in one step (to is guaranteed clear in occ[2]).
+            ulong fromTo = fromBit | toBit;
+            bb[movingIdx] ^= fromTo;
+            occ[usInt] ^= fromTo;
+            occ[2] ^= fromTo;
+            mb[from] = Empty;
+            mb[to] = movingIdx;
+            hash ^= pieceKeys[movingIdx * 64 + from] ^ pieceKeys[movingIdx * 64 + to];
+
+            if (flags == MoveFlags.KingCastle)
+            {
+                int rookIdx = usInt * 6 + (int)PieceType.Rook;
+                int rFrom = us == Color.White ? (int)Square.H1 : (int)Square.H8;
+                int rTo = us == Color.White ? (int)Square.F1 : (int)Square.F8;
+                ulong rookFromTo = (1UL << rFrom) | (1UL << rTo);
+                bb[rookIdx] ^= rookFromTo;
+                occ[usInt] ^= rookFromTo;
+                occ[2] ^= rookFromTo;
+                mb[rFrom] = Empty;
+                mb[rTo] = (byte)rookIdx;
+                hash ^= pieceKeys[rookIdx * 64 + rFrom] ^ pieceKeys[rookIdx * 64 + rTo];
+            }
+            else if (flags == MoveFlags.QueenCastle)
+            {
+                int rookIdx = usInt * 6 + (int)PieceType.Rook;
+                int rFrom = us == Color.White ? (int)Square.A1 : (int)Square.A8;
+                int rTo = us == Color.White ? (int)Square.D1 : (int)Square.D8;
+                ulong rookFromTo = (1UL << rFrom) | (1UL << rTo);
+                bb[rookIdx] ^= rookFromTo;
+                occ[usInt] ^= rookFromTo;
+                occ[2] ^= rookFromTo;
+                mb[rFrom] = Empty;
+                mb[rTo] = (byte)rookIdx;
+                hash ^= pieceKeys[rookIdx * 64 + rFrom] ^ pieceKeys[rookIdx * 64 + rTo];
+            }
         }
-        else if (capturedIdx != Empty)
+        else
         {
-            RemovePiece(to);
+            ulong fromMask = ~fromBit;
+            bb[movingIdx] &= fromMask;
+            occ[usInt] &= fromMask;
+            occ[2] &= fromMask;
+            mb[from] = Empty;
+            hash ^= pieceKeys[movingIdx * 64 + from];
+
+            if (capturedIdx != Empty)
+            {
+                ulong toMask = ~toBit;
+                bb[capturedIdx] &= toMask;
+                occ[themInt] &= toMask;
+                occ[2] &= toMask;
+                hash ^= pieceKeys[capturedIdx * 64 + to];
+            }
+
+            int placedIdx = usInt * 6 + (((int)flags & 3) + 1);
+            bb[placedIdx] |= toBit;
+            occ[usInt] |= toBit;
+            occ[2] |= toBit;
+            mb[to] = (byte)placedIdx;
+            hash ^= pieceKeys[placedIdx * 64 + to];
         }
 
-        PieceType placedType = move.IsPromotion ? (PieceType)(((int)flags & 3) + 1) : movingType;
-        PutPiece(us, placedType, to);
-
-        if (flags == MoveFlags.KingCastle)
+        CastlingRights oldCastling = Castling;
+        CastlingRights newCastling = oldCastling & CastlingMask[from] & CastlingMask[to];
+        if (newCastling != oldCastling)
         {
-            if (us == Color.White)
-            {
-                RemovePiece((int)Square.H1);
-                PutPiece(us, PieceType.Rook, (int)Square.F1);
-            }
-            else
-            {
-                RemovePiece((int)Square.H8);
-                PutPiece(us, PieceType.Rook, (int)Square.F8);
-            }
-        }
-        if (flags == MoveFlags.QueenCastle)
-        {
-            if (us == Color.White)
-            {
-                RemovePiece((int)Square.A1);
-                PutPiece(us, PieceType.Rook, (int)Square.D1);
-            }
-            else
-            {
-                RemovePiece((int)Square.A8);
-                PutPiece(us, PieceType.Rook, (int)Square.D8);
-            }
+            hash ^= Zobrist.CastlingKeys[(int)oldCastling] ^ Zobrist.CastlingKeys[(int)newCastling];
+            Castling = newCastling;
         }
 
-        Hash ^= Zobrist.CastlingKeys[(int)Castling];
-        Castling &= CastlingMask[from] & CastlingMask[to];
-        Hash ^= Zobrist.CastlingKeys[(int)Castling];
-
-        if (EnPassantSquare != -1)
-            Hash ^= Zobrist.EnPassantFileKeys[EnPassantSquare % 8];
-        EnPassantSquare =
+        int oldEp = EnPassantSquare;
+        if (oldEp != -1)
+            hash ^= Zobrist.EnPassantFileKeys[oldEp & 7];
+        int newEp =
             flags == MoveFlags.DoublePawnPush ? (us == Color.White ? from + 8 : from - 8) : -1;
-        if (EnPassantSquare != -1)
-            Hash ^= Zobrist.EnPassantFileKeys[EnPassantSquare % 8];
+        EnPassantSquare = newEp;
+        if (newEp != -1)
+            hash ^= Zobrist.EnPassantFileKeys[newEp & 7];
 
-        Hash ^= Zobrist.SideKey;
+        Hash = hash ^ Zobrist.SideKey;
 
         HalfmoveClock = (movingType == PieceType.Pawn || move.IsCapture) ? 0 : HalfmoveClock + 1;
         if (us == Color.Black)
             FullmoveNumber++;
         SideToMove = them;
 
-        int kingSq = BitOperations.TrailingZeroCount(Bitboards[(int)us * 6 + (int)PieceType.King]);
+        int kingSq = BitOperations.TrailingZeroCount(bb[usInt * 6 + (int)PieceType.King]);
 
         if (MoveGenerator.IsSquareAttacked(this, kingSq, them))
         {
@@ -227,11 +289,18 @@ public sealed class Board
     // Exact inverse of MakeMove using the saved UndoState snapshot.
     public void UnmakeMove(Move move, in UndoState undo)
     {
+        var bb = Bitboards;
+        var occ = Occupancies;
+        var mb = Mailbox;
+
         Color them = SideToMove;
         Color us = them == Color.White ? Color.Black : Color.White;
+        int usInt = (int)us;
+        int themInt = (int)them;
         int from = move.From;
         int to = move.To;
         MoveFlags flags = move.Flags;
+
         SideToMove = us;
         if (us == Color.Black)
             FullmoveNumber--;
@@ -240,46 +309,87 @@ public sealed class Board
         EnPassantSquare = undo.EnPassantSquare;
         HalfmoveClock = undo.HalfmoveClock;
 
-        PieceType originalType = move.IsPromotion ? PieceType.Pawn : (PieceType)(Mailbox[to] % 6);
+        ulong fromBit = 1UL << from;
+        ulong toBit = 1UL << to;
 
-        RemovePiece(to);
-        PutPiece(us, originalType, from);
+        if (!move.IsPromotion)
+        {
+            byte movingIdx = mb[to];
+            ulong fromTo = fromBit | toBit;
+            bb[movingIdx] ^= fromTo;
+            occ[usInt] ^= fromTo;
+            occ[2] ^= fromTo;
+            mb[to] = Empty;
+            mb[from] = movingIdx;
 
-        if (flags == MoveFlags.EnPassant)
-        {
-            PutPiece(them, PieceType.Pawn, us == Color.White ? to - 8 : to + 8);
+            if (flags == MoveFlags.EnPassant)
+            {
+                int epCapSq = us == Color.White ? to - 8 : to + 8;
+                int pawnIdx = themInt * 6 + (int)PieceType.Pawn;
+                ulong epBit = 1UL << epCapSq;
+                bb[pawnIdx] |= epBit;
+                occ[themInt] |= epBit;
+                occ[2] |= epBit;
+                mb[epCapSq] = (byte)pawnIdx;
+            }
+            else if (undo.CapturedPieces != Empty)
+            {
+                byte cap = undo.CapturedPieces;
+                bb[cap] |= toBit;
+                occ[themInt] |= toBit;
+                occ[2] |= toBit;
+                mb[to] = cap;
+            }
+            else if (flags == MoveFlags.KingCastle)
+            {
+                int rookIdx = usInt * 6 + (int)PieceType.Rook;
+                int rFrom = us == Color.White ? (int)Square.H1 : (int)Square.H8;
+                int rTo = us == Color.White ? (int)Square.F1 : (int)Square.F8;
+                ulong rookFromTo = (1UL << rFrom) | (1UL << rTo);
+                bb[rookIdx] ^= rookFromTo;
+                occ[usInt] ^= rookFromTo;
+                occ[2] ^= rookFromTo;
+                mb[rTo] = Empty;
+                mb[rFrom] = (byte)rookIdx;
+            }
+            else if (flags == MoveFlags.QueenCastle)
+            {
+                int rookIdx = usInt * 6 + (int)PieceType.Rook;
+                int rFrom = us == Color.White ? (int)Square.A1 : (int)Square.A8;
+                int rTo = us == Color.White ? (int)Square.D1 : (int)Square.D8;
+                ulong rookFromTo = (1UL << rFrom) | (1UL << rTo);
+                bb[rookIdx] ^= rookFromTo;
+                occ[usInt] ^= rookFromTo;
+                occ[2] ^= rookFromTo;
+                mb[rTo] = Empty;
+                mb[rFrom] = (byte)rookIdx;
+            }
         }
-        else if (undo.CapturedPieces != Empty)
+        else
         {
-            PutPiece(them, (PieceType)(undo.CapturedPieces % 6), to);
+            byte promoIdx = mb[to];
+            ulong toMask = ~toBit;
+            bb[promoIdx] &= toMask;
+            occ[usInt] &= toMask;
+            occ[2] &= toMask;
+            mb[to] = Empty;
+
+            int pawnIdx = usInt * 6 + (int)PieceType.Pawn;
+            bb[pawnIdx] |= fromBit;
+            occ[usInt] |= fromBit;
+            occ[2] |= fromBit;
+            mb[from] = (byte)pawnIdx;
+
+            if (undo.CapturedPieces != Empty)
+            {
+                byte cap = undo.CapturedPieces;
+                bb[cap] |= toBit;
+                occ[themInt] |= toBit;
+                occ[2] |= toBit;
+                mb[to] = cap;
+            }
         }
 
-        if (flags == MoveFlags.KingCastle)
-        {
-            if (us == Color.White)
-            {
-                RemovePiece((int)Square.F1);
-                PutPiece(us, PieceType.Rook, (int)Square.H1);
-            }
-            else
-            {
-                RemovePiece((int)Square.F8);
-                PutPiece(us, PieceType.Rook, (int)Square.H8);
-            }
-        }
-        if (flags == MoveFlags.QueenCastle)
-        {
-            if (us == Color.White)
-            {
-                RemovePiece((int)Square.D1);
-                PutPiece(us, PieceType.Rook, (int)Square.A1);
-            }
-            else
-            {
-                RemovePiece((int)Square.D8);
-                PutPiece(us, PieceType.Rook, (int)Square.A8);
-            }
-        }
         Hash = undo.Hash;
     }
 

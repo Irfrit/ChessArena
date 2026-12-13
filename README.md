@@ -160,10 +160,15 @@ The two machines below run different CPUs and OSes (Linux vs. Windows 11), so **
 
 `[GlobalSetup]` asserts both implementations agree on Kiwipete (`48` legal moves, `Perft(3) = 97,862`).
 
-| Workload | Naive `[8,8]` | Bitboard (`Span<Move>`) | Speedup | Allocated |
-| --- | ---: | ---: | --- | ---: |
-| Legal move generation (1 position) | 2.70 µs | **1.38 µs** | **1.96× faster** | 0 B |
-| `Perft(3)` (97,862 nodes) | 6.27 ms | **3.07 ms** | **2.04× faster** | 0 B |
+| Workload | Naive `[8,8]` | Bitboard (Before Tuning) | Bitboard (Tuned) | vs. Naive | Tuning Gain | Allocated |
+| --- | ---: | ---: | ---: | --- | --- | ---: |
+| Legal move generation (1 position) | 2,566.1 ns | 1,374.0 ns | **952.2 ns** | **2.69× faster** | **-30.7% (1.44×)** | 0 B |
+| `Perft(3)` (97,862 nodes) | 5.991 ms | 3.248 ms | **2.234 ms** | **2.68× faster** | **-31.2% (1.45×)** | 0 B |
+
+*Tuned with [BlazingFastDotnet](https://github.com/EgorBo/BlazingFastDotnet) and Gemini Neon (100% safe C#, zero `unsafe`, verified step-by-step against BenchmarkDotNet):*
+- Replaced `RemovePiece`/`PutPiece` in `Board.MakeMove` and `UnmakeMove` with a 3-XOR `fromTo` fast path, local array/hash caching, skipped dead Zobrist lookups in `UnmakeMove`, skipped unchanged castling Zobrist loads, and replaced `/ 6`, `% 6`, `% 8` with compare/mask ops.
+- Cached `ref int count` in a local register and split quiet/capture bitboards in `MoveGenerator.AddMoves`; replaced signed `sq / 8` with `sq >> 3` and sliced `board.Bitboards.AsSpan(offset, 6)` in `IsSquareAttacked`.
+- Tested and reverted full White/Black SWAR pawn unrolling after `Perft(3)` regressed by +10% (2.33 → 2.57 ms) from exceeding RyuJIT's inlining budget and bloating L1i cache.
 
 ### 3. Queue Concurrency — `lock + Queue<T>` vs. `Channel<T>` (Zen 3)
 
