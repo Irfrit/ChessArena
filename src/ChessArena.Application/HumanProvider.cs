@@ -2,6 +2,7 @@ using ChessArena.Domain;
 
 namespace ChessArena.Application;
 
+// Bridges SignalR move submissions into GameSession via a TaskCompletionSource.
 public sealed class HumanMoveProvider : IMoveProvider
 {
     private readonly object _gate = new();
@@ -83,11 +84,11 @@ public sealed class HumanMoveProvider : IMoveProvider
         }
     }
 
+    // Clocks stay paused until GameHub.JoinMatch marks this player ready.
     private readonly TaskCompletionSource _ready = new(
         TaskCreationOptions.RunContinuationsAsynchronously
     );
 
-    // Signalled by GameHub.JoinMatch when this player actually joins the match.
     public void MarkReady() => _ready.TrySetResult();
 
     public Task WaitReadyAsync(CancellationToken ct) => _ready.Task.WaitAsync(ct);

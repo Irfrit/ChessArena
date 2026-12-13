@@ -54,8 +54,8 @@ public sealed class ActiveMatch(
 
     public object? GetCachedSnapshot() => _cachedSnapshot;
 
-    // Rebuilds the cached snapshot from the live board. GAME/WORKER THREADS ONLY —
-    // hub threads must never call this (that's the race we're eliminating).
+    // Rebuilds the cached snapshot from the live board. Call only under GameSession.BoardLock;
+    // hub threads read GetCachedSnapshot instead so they never race board make/unmake.
     public void RefreshSnapshot() => _cachedSnapshot = BuildSnapshot();
 
     public object BuildSnapshot()

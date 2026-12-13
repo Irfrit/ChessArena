@@ -3,6 +3,7 @@ namespace ChessArena.Infrastructure;
 using System.Diagnostics;
 using System.Text;
 
+// Packages user-pasted bot source into a local Docker image that speaks UCI over stdio.
 public static class PastedBotBuilder
 {
     public const int MaxSourceChars = 200_000;
@@ -91,6 +92,7 @@ public static class PastedBotBuilder
                 UseShellExecute = false,
                 CreateNoWindow = true,
             };
+            // ArgumentList skips shell parsing so user input cannot inject shell commands.
             foreach (string arg in new[] { "build", "-t", tag, dir })
                 psi.ArgumentList.Add(arg);
 

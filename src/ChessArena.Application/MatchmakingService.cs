@@ -12,6 +12,7 @@ public sealed record MatchmakingEntry(
 
 public sealed record MatchmakingPairing(MatchmakingEntry Waiting, MatchmakingEntry NewArrival);
 
+// In-memory ranked queue that pairs players on the same time control by Elo.
 public sealed class MatchmakingService
 {
     private static readonly TimeSpan EntryTtl = TimeSpan.FromMinutes(10);
@@ -50,7 +51,7 @@ public sealed class MatchmakingService
                     || candidate.IncrementSeconds != entry.IncrementSeconds
                 )
                     continue;
-                // Lichess-style only pair witihng the elo window that widens the logner they've waited
+                // Widens the Elo window by 5 points per second waited so players eventually get paired.
                 int waitedSeconds = (int)
                     (DateTimeOffset.UtcNow - candidate.EnqueuedAt).TotalSeconds;
                 int EloWindow = 100 + waitedSeconds * 5;

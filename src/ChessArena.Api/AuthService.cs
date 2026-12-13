@@ -5,6 +5,7 @@ using System.Text;
 using ChessArena.Infrastructure;
 using Microsoft.AspNetCore.Identity;
 
+// PBKDF2 password hashing and stateless HMAC-SHA256 bearer tokens.
 public sealed class AuthService(IConfiguration config)
 {
     private readonly PasswordHasher<PlayerEntity> _hasher = new();
@@ -65,6 +66,7 @@ public sealed class AuthService(IConfiguration config)
             throw new UnauthorizedAccessException("Invalid token signature.");
         }
 
+        // Constant-time compare prevents timing attacks on the HMAC signature.
         if (!CryptographicOperations.FixedTimeEquals(expectedBytes, actualBytes))
         {
             throw new UnauthorizedAccessException("Invalid token signature.");

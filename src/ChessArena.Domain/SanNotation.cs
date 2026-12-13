@@ -2,8 +2,7 @@ namespace ChessArena.Domain;
 
 public static class SanNotation
 {
-    // SAN for a move, called with the board in its pre-move state.
-    // (Disambiguation and +/-/# suffixes come in later steps.)
+    // Formats a move in SAN before it is played on the board.
     public static string Format(Board board, Move move)
     {
         int from = move.From;
@@ -51,6 +50,7 @@ public static class SanNotation
         return result;
     }
 
+    // Temporarily plays the move to check whether the opponent ends up in check or checkmate.
     private static string Suffix(Board board, Move move)
     {
         if (!board.MakeMove(move, out UndoState undo))

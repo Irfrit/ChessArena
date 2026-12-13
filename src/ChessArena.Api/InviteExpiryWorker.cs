@@ -16,6 +16,7 @@ public sealed class InviteExpiryWorker(
     public async Task<int> ExpireStaleInvitesAsync(AppDbContext db, CancellationToken ct = default)
     {
         var cutoff = DateTimeOffset.UtcNow - Lifetime;
+        // SQLite cannot translate DateTimeOffset comparisons in WHERE, so filter CreatedAt in memory.
         var waiting = await db
             .Matches.Where(m => m.State == MatchLifecycleState.WaitingForOpponent)
             .ToListAsync(ct);
