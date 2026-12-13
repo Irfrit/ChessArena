@@ -10,17 +10,21 @@ public readonly record struct MovePlayedEvent(
     Color Side,
     TimeSpan WhiteRemaining,
     TimeSpan BlackRemaining,
-    int Ply
+    int Ply,
+    string San = ""
 );
 
 // Runs a match between any two IMoveProvider implementations (built-in engine, Docker bot, or human).
 // Enforces clocks with Stopwatch, rejects illegal bot moves, and notifies SignalR/tests via events.
 public sealed class GameSession
 {
-    private IMoveProvider _white;
-    private IMoveProvider _black;
-    private List<Move> _moves = [];
-    private List<ulong> _history = [];
+    private readonly IMoveProvider _white;
+    private readonly IMoveProvider _black;
+    private readonly List<Move> _moves = [];
+
+    private readonly List<string> _sans = [];
+
+    private readonly List<ulong> _history = [];
 
     public Guid Id { get; }
     public Board Board { get; }
@@ -29,10 +33,38 @@ public sealed class GameSession
     public TimeSpan BlackRemaining { get; private set; }
     public GameStatus Status { get; private set; } = GameStatus.InProgress;
 
+    private DateTimeOffset _turnStartedAt = DateTimeOffset.UtcNow;
+    private TimeSpan _turnBaseWhite;
+    private TimeSpan _turnBaseBlack;
+
+    private readonly object _turnGate = new();
+    private TaskCompletionSource? _turnWaiter;
+
+    // Remainig time as of *now*: the side to move ticks down from its base at turn start.
+
+    public TimeSpan WhiteRemainingNow =>
+        Board.SideToMove == Color.White && Status == GameStatus.InProgress
+            ? MaxZero(_turnBaseWhite - (DateTimeOffset.UtcNow - _turnStartedAt))
+            : WhiteRemaining;
+
+    public TimeSpan BlackRemainingNow =>
+        Board.SideToMove == Color.Black && Status == GameStatus.InProgress
+            ? MaxZero(_turnBaseBlack - (DateTimeOffset.UtcNow - _turnStartedAt))
+            : BlackRemaining;
+
+    private static TimeSpan MaxZero(TimeSpan t) => t < TimeSpan.Zero ? TimeSpan.Zero : t;
+
     public IReadOnlyList<Move> Moves => _moves;
+
+    public IReadOnlyList<string> MovesSan => _sans;
+
+    public object BoardLock { get; } = new();
 
     public event Action<MovePlayedEvent>? MovePlayed;
     public event Action<Guid, GameStatus>? GameEnded;
+
+    // Fired once the handshake gate passes (all humans joined) — clocks start now.
+    public event Action? Started;
 
     public GameSession(
         IMoveProvider white,
@@ -50,20 +82,88 @@ public sealed class GameSession
         WhiteRemaining = timecontrol.InitialTime;
         BlackRemaining = timecontrol.InitialTime;
 
+        _turnBaseWhite = WhiteRemaining;
+        _turnBaseBlack = BlackRemaining;
+
         Board = initialBoard ?? Board.FromFen();
         Id = id ?? Guid.NewGuid();
         _history.Add(Board.Hash);
     }
 
+    // Completes when the turn flips to `side` (or immediately if it's already their turn).
+    // Used by GameHub.SubmitMove to await the post-move board instead of polling.
+    public Task WaitForTurnAsync(Color side, CancellationToken ct)
+    {
+        lock (_turnGate)
+        {
+            if (Board.SideToMove == side)
+                return Task.CompletedTask;
+            _turnWaiter ??= new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            return _turnWaiter.Task.WaitAsync(ct);
+        }
+    }
+
+    private void PulseTurnWaiters()
+    {
+        TaskCompletionSource? waiter;
+        lock (_turnGate)
+        {
+            waiter = _turnWaiter;
+            _turnWaiter = null;
+        }
+        waiter?.TrySetResult();
+    }
+
+    private void CancelInterrupt()
+    {
+        try
+        {
+            _interruptCts?.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Iteration already ended and disposed its CTS; the pending flag
+            // is picked up by the top-of-loop check instead.
+        }
+    }
+
     private GameStatus EndGame(GameStatus finalStatus)
     {
         Status = finalStatus;
+        PulseTurnWaiters();
         GameEnded?.Invoke(Id, finalStatus);
         return finalStatus;
     }
 
     public async Task<GameStatus> RunAsync(CancellationToken ct = default)
     {
+        // Handshake: clocks must not start until every human player has joined.
+        // (Bots are ready instantly — they skip the wait.)
+        foreach (var (provider, side) in new[] { (_white, Color.White), (_black, Color.Black) })
+        {
+            if (provider is not HumanMoveProvider human)
+                continue;
+
+            using var readyCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            readyCts.CancelAfter(TimeSpan.FromSeconds(30));
+            try
+            {
+                await human.WaitReadyAsync(readyCts.Token);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                return EndGame(
+                    side == Color.White
+                        ? GameStatus.BlackWinsByTimeout
+                        : GameStatus.WhiteWinsByTimeout
+                );
+            }
+        }
+
+        Started?.Invoke();
+
         while (Status == GameStatus.InProgress)
         {
             ct.ThrowIfCancellationRequested();
@@ -83,9 +183,22 @@ public sealed class GameSession
                 );
             }
 
+            _turnBaseWhite = WhiteRemaining;
+            _turnBaseBlack = BlackRemaining;
+            _turnStartedAt = DateTimeOffset.UtcNow;
+
+            if (HasPendingEndAction())
+                return EndGame(PendingEndStatus());
+            if (HasPendingTakeback())
+            {
+                UndoLastPair();
+                TakenBack?.Invoke();
+                continue;
+            }
             // Linked CTS cancels if either the server shuts down (ct) or this player's clock runs out.
             using var moveCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             moveCts.CancelAfter(remaining);
+            _interruptCts = moveCts;
 
             long startTicks = Stopwatch.GetTimestamp();
 
@@ -99,6 +212,16 @@ public sealed class GameSession
                     TimeControl.Increment,
                     moveCts.Token
                 );
+            }
+            catch (OperationCanceledException) when (HasPendingTakeback())
+            {
+                UndoLastPair();
+                TakenBack?.Invoke();
+                continue;
+            }
+            catch (OperationCanceledException) when (HasPendingEndAction())
+            {
+                return EndGame(PendingEndStatus());
             }
             // Only flag on time if the clock expired -- let server-shutdown cancellation bubble up.
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
@@ -122,8 +245,19 @@ public sealed class GameSession
                 );
             }
 
-            // Kept in a non-async helper because stackalloc Span<Move> can't cross an await boundary.
-            if (!IsLegalMove(move) || !Board.MakeMove(move, out _))
+            // Board mutation section (legal check + SAN + make) is serialized against hub-side parsing.
+            string san;
+            bool legal;
+            bool applied;
+            UndoState undo = default;
+            lock (BoardLock)
+            {
+                legal = IsLegalMove(move);
+                san = legal ? SanNotation.Format(Board, move) : "";
+                applied = legal && Board.MakeMove(move, out undo);
+            }
+
+            if (!legal || !applied)
             {
                 return EndGame(
                     side == Color.White
@@ -134,11 +268,29 @@ public sealed class GameSession
 
             SetRemaining(side, afterMove + TimeControl.Increment);
             _moves.Add(move);
+            _sans.Add(san);
             _history.Add(Board.Hash);
+            _undoStack.Add(undo);
+            lock (_actionGate)
+            {
+                _drawOfferBy = null; // any played move lapses a pending draw offer
+                _takebackBy = null; // any played move lapses a pending takeback offer
+                _takebackAccepted = false; // any played move lapses a pending takeback acceptance
+            }
 
             MovePlayed?.Invoke(
-                new MovePlayedEvent(Id, move, side, WhiteRemaining, BlackRemaining, _moves.Count)
+                new MovePlayedEvent(
+                    Id,
+                    move,
+                    side,
+                    WhiteRemaining,
+                    BlackRemaining,
+                    _moves.Count,
+                    san
+                )
             );
+
+            PulseTurnWaiters();
 
             Status = GameRules.GetStatus(Board, CollectionsMarshal.AsSpan(_history));
         }
@@ -169,4 +321,194 @@ public sealed class GameSession
         }
         return false;
     }
+
+    private readonly object _actionGate = new();
+    private Color? _resignBy;
+    private Color? _drawOfferBy;
+    private bool _drawAccepted;
+    private CancellationTokenSource? _interruptCts;
+
+    public Color? DrawOfferBy
+    {
+        get
+        {
+            lock (_actionGate)
+            {
+                return _drawOfferBy;
+            }
+        }
+    }
+
+    public Color? TakebackBy
+    {
+        get
+        {
+            lock (_actionGate)
+            {
+                return _takebackBy;
+            }
+        }
+    }
+
+    public bool TryResign(Color side)
+    {
+        lock (_actionGate)
+        {
+            if (Status != GameStatus.InProgress || _resignBy is not null)
+                return false;
+            _resignBy = side;
+        }
+        PulseTurnWaiters();
+        CancelInterrupt();
+        return true;
+    }
+
+    public bool TryOfferDraw(Color side)
+    {
+        lock (_actionGate)
+        {
+            if (
+                Status != GameStatus.InProgress
+                || Board.SideToMove != side
+                || _drawOfferBy is not null
+            )
+                return false;
+            _drawOfferBy = side;
+        }
+        return true;
+    }
+
+    public bool TryAcceptDraw(Color side)
+    {
+        lock (_actionGate)
+        {
+            if (Status != GameStatus.InProgress || _drawOfferBy is null || _drawOfferBy == side)
+                return false;
+            _drawAccepted = true;
+        }
+        CancelInterrupt();
+        PulseTurnWaiters();
+        return true;
+    }
+
+    public bool TryDeclineDraw(Color side)
+    {
+        lock (_actionGate)
+        {
+            if (_drawOfferBy is null || _drawOfferBy == side)
+                return false;
+            _drawOfferBy = null;
+        }
+        return true;
+    }
+
+    public bool TryOfferTakeback(Color side)
+    {
+        lock (_actionGate)
+        {
+            if (Status != GameStatus.InProgress || _moves.Count == 0 || _takebackBy is not null)
+                return false;
+            Color lastMover = _moves.Count % 2 == 1 ? Color.White : Color.Black;
+            bool offererJustMoved = lastMover == side;
+            bool offererToMoveWithReply = Board.SideToMove == side && _moves.Count >= 2;
+            if (!offererJustMoved && !offererToMoveWithReply)
+                return false;
+            _takebackBy = side;
+            return true;
+        }
+    }
+
+    public bool TryAcceptTakeback(Color side)
+    {
+        lock (_actionGate)
+        {
+            if (Status != GameStatus.InProgress || _takebackBy is null || _takebackBy == side)
+                return false;
+            _takebackAccepted = true;
+        }
+        CancelInterrupt();
+        PulseTurnWaiters();
+        return true;
+    }
+
+    public bool TryDeclineTakeback(Color side)
+    {
+        lock (_actionGate)
+        {
+            if (_takebackBy is null || _takebackBy == side)
+                return false;
+            _takebackBy = null;
+        }
+        return true;
+    }
+
+    private bool HasPendingTakeback()
+    {
+        lock (_actionGate)
+        {
+            return _takebackAccepted && _takebackBy is not null;
+        }
+    }
+
+    private void UndoLastPair()
+    {
+        Color requester;
+        lock (_actionGate)
+        {
+            if (_takebackBy is not Color r)
+            {
+                _takebackAccepted = false;
+                return;
+            }
+            requester = r;
+        }
+
+        lock (BoardLock)
+        {
+            Color lastMover = _moves.Count % 2 == 1 ? Color.White : Color.Black;
+            int target = Math.Max(0, lastMover == requester ? _moves.Count - 1 : _moves.Count - 2);
+            while (_moves.Count > target)
+            {
+                var mv = _moves[^1];
+                Board.UnmakeMove(mv, _undoStack[^1]);
+                _moves.RemoveAt(_moves.Count - 1);
+                _sans.RemoveAt(_sans.Count - 1);
+                _undoStack.RemoveAt(_undoStack.Count - 1);
+                _history.RemoveAt(_history.Count - 1);
+            }
+        }
+
+        lock (_actionGate)
+        {
+            _takebackBy = null;
+            _takebackAccepted = false;
+        }
+
+        PulseTurnWaiters();
+    }
+
+    private bool HasPendingEndAction()
+    {
+        lock (_actionGate)
+        {
+            return _resignBy is not null || _drawAccepted;
+        }
+    }
+
+    private GameStatus PendingEndStatus()
+    {
+        lock (_actionGate)
+        {
+            return _drawAccepted ? GameStatus.DrawByAgreement
+                : _resignBy == Color.White ? GameStatus.BlackWinsByResignation
+                : GameStatus.WhiteWinsByResignation;
+        }
+    }
+
+    private List<UndoState> _undoStack = new();
+
+    private Color? _takebackBy;
+    private bool _takebackAccepted;
+
+    public event Action? TakenBack;
 }

@@ -37,7 +37,8 @@ public sealed class MoveProviderFactory(IUciBotFactory uciBotFactory) : IMovePro
                 }
                 return uciBotFactory.Create(spec.DockerImageTag);
             case PlayerKind.Human:
-                throw new NotSupportedException("Human provide is not wired yet");
+                // throw new NotSupportedException("Human provide is not wired yet");
+                return new HumanMoveProvider();
             default:
                 throw new ArgumentOutOfRangeException(nameof(spec.Kind));
         }
