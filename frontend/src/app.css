@@ -1,0 +1,24 @@
+:root {
+  color-scheme: dark;
+  --bg: #161512;
+  --panel: #262421;
+  --panel-alt: #302e2b;
+  --border: #3c3934;
+  --text: #e8e6e3;
+  --muted: #9e9b95;
+  --accent: #629924;
+  --accent-hover: #73b02c;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: Inter, system-ui, -apple-system, sans-serif;
+  min-height: 100vh;
+}

@@ -21,5 +21,14 @@ appsettings.Development.json
 *.swp
 *.swo
 
+# Local DB
+*.db
+*.db-shm
+*.db-wal
+
 # Local notes
 docs/Project.md
+
+# Portable publish output + embedded frontend copy
+publish/
+src/ChessArena.Api/wwwroot/
