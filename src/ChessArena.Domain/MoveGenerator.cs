@@ -114,6 +114,147 @@ public static class MoveGenerator
         return count;
     }
 
+    // Generates only pseudo-legal captures and promotions (for quiescence search).
+    // Skips all quiet moves and castling (avoiding IsSquareAttacked checks in leaf nodes).
+    public static int GeneratePseudoLegalCaptures(Board board, Span<Move> moves)
+    {
+        int count = 0;
+        Color us = board.SideToMove;
+        Color them = us == Color.White ? Color.Black : Color.White;
+        ulong enemy = board.Occupancies[(int)them];
+        ulong all = board.Occupancies[2];
+        int offset = (int)us * 6;
+        ulong[] bitboards = board.Bitboards;
+
+        ulong knights = bitboards[offset + (int)PieceType.Knight];
+        while (knights != 0)
+        {
+            int from = BitOperations.TrailingZeroCount(knights);
+            knights &= knights - 1;
+            AddCaptures(from, Attacks.Knight[from] & enemy, moves, ref count);
+        }
+
+        ulong bishops = bitboards[offset + (int)PieceType.Bishop];
+        while (bishops != 0)
+        {
+            int from = BitOperations.TrailingZeroCount(bishops);
+            bishops &= bishops - 1;
+            AddCaptures(
+                from,
+                SliderAttacks.GetBishopAttacks(from, all) & enemy,
+                moves,
+                ref count
+            );
+        }
+
+        ulong rooks = bitboards[offset + (int)PieceType.Rook];
+        while (rooks != 0)
+        {
+            int from = BitOperations.TrailingZeroCount(rooks);
+            rooks &= rooks - 1;
+            AddCaptures(
+                from,
+                SliderAttacks.GetRookAttacks(from, all) & enemy,
+                moves,
+                ref count
+            );
+        }
+
+        ulong queens = bitboards[offset + (int)PieceType.Queen];
+        while (queens != 0)
+        {
+            int from = BitOperations.TrailingZeroCount(queens);
+            queens &= queens - 1;
+            AddCaptures(
+                from,
+                SliderAttacks.GetQueenAttacks(from, all) & enemy,
+                moves,
+                ref count
+            );
+        }
+
+        ulong kings = bitboards[offset + (int)PieceType.King];
+        while (kings != 0)
+        {
+            int from = BitOperations.TrailingZeroCount(kings);
+            kings &= kings - 1;
+            AddCaptures(from, Attacks.King[from] & enemy, moves, ref count);
+        }
+
+        GeneratePawnCapturesAndPromotions(board, us, enemy, all, moves, ref count);
+        return count;
+    }
+
+    private static void AddCaptures(int from, ulong captures, Span<Move> moves, ref int count)
+    {
+        int c = count;
+        while (captures != 0)
+        {
+            int to = BitOperations.TrailingZeroCount(captures);
+            captures &= captures - 1;
+            moves[c++] = new Move(from, to, MoveFlags.Capture);
+        }
+        count = c;
+    }
+
+    private static void GeneratePawnCapturesAndPromotions(
+        Board board,
+        Color us,
+        ulong enemy,
+        ulong all,
+        Span<Move> moves,
+        ref int count
+    )
+    {
+        int c = count;
+        int push = us == Color.White ? 8 : -8;
+        int promoRank = us == Color.White ? 7 : 0;
+        int offset = (int)us * 6;
+        int epSq = board.EnPassantSquare;
+
+        ulong pawns = board.Bitboards[offset + (int)PieceType.Pawn];
+        while (pawns != 0)
+        {
+            int from = BitOperations.TrailingZeroCount(pawns);
+            pawns &= pawns - 1;
+            int oneStep = from + push;
+
+            if ((oneStep >> 3) == promoRank && ((1UL << oneStep) & all) == 0)
+            {
+                moves[c++] = new Move(from, oneStep, MoveFlags.QueenPromo);
+                moves[c++] = new Move(from, oneStep, MoveFlags.RookPromo);
+                moves[c++] = new Move(from, oneStep, MoveFlags.BishopPromo);
+                moves[c++] = new Move(from, oneStep, MoveFlags.KnightPromo);
+            }
+
+            ulong pawnAttacks = Attacks.GetPawnAttacks(us, from);
+            ulong captures = pawnAttacks & enemy;
+            while (captures != 0)
+            {
+                int to = BitOperations.TrailingZeroCount(captures);
+                captures &= captures - 1;
+
+                if ((to >> 3) == promoRank)
+                {
+                    moves[c++] = new Move(from, to, MoveFlags.QueenPromoCapture);
+                    moves[c++] = new Move(from, to, MoveFlags.RookPromoCapture);
+                    moves[c++] = new Move(from, to, MoveFlags.BishopPromoCapture);
+                    moves[c++] = new Move(from, to, MoveFlags.KnightPromoCapture);
+                }
+                else
+                {
+                    moves[c++] = new Move(from, to, MoveFlags.Capture);
+                }
+            }
+
+            if (epSq != -1 && (pawnAttacks & (1UL << epSq)) != 0)
+            {
+                moves[c++] = new Move(from, epSq, MoveFlags.EnPassant);
+            }
+        }
+        count = c;
+    }
+
     private static void GeneratePawnMoves(
         Board board,
         Color us,

@@ -5,11 +5,16 @@ using ChessArena.Infrastructure;
 using Microsoft.EntityFrameworkCore;
 using Serilog;
 
-var builder = WebApplication.CreateBuilder(args);
+var builder = WebApplication.CreateSlimBuilder(args);
 
-// 1. Structured logging (Serilog)
+// 1. Structured logging (Serilog). Default Microsoft.AspNetCore to Warning before reading
+// configuration so every request isn't logged twice, while still letting appsettings/env override it.
 builder.Host.UseSerilog(
-    (ctx, cfg) => cfg.WriteTo.Console().ReadFrom.Configuration(ctx.Configuration)
+    (ctx, cfg) =>
+        cfg
+            .MinimumLevel.Override("Microsoft.AspNetCore", Serilog.Events.LogEventLevel.Warning)
+            .WriteTo.Console()
+            .ReadFrom.Configuration(ctx.Configuration)
 );
 
 // 2. Database: PostgreSQL if configured, otherwise local SQLite file (zero-setup dev)
@@ -33,8 +38,20 @@ builder.Services.AddHostedService<MatchWorker>();
 builder.Services.AddSingleton<MatchmakingService>();
 builder.Services.AddHostedService<InviteExpiryWorker>();
 
-// 4. SignalR, Global Exception Handling & CORS (for Svelte 5 dev server)
-builder.Services.AddSignalR();
+// 4. JSON, SignalR, Global Exception Handling & CORS (for Svelte 5 dev server)
+builder.Services.ConfigureHttpJsonOptions(o =>
+    o.SerializerOptions.TypeInfoResolverChain.Insert(0, AppJsonContext.Default)
+);
+builder.Services
+    .AddSignalR()
+    .AddJsonProtocol(o =>
+    {
+        o.PayloadSerializerOptions.TypeInfoResolverChain.Insert(0, AppJsonContext.Default);
+        // SignalR's options have no reflection resolver by default; keep one as a fallback.
+        o.PayloadSerializerOptions.TypeInfoResolverChain.Add(
+            new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver()
+        );
+    });
 builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
 builder.Services.AddProblemDetails();
 builder.Services.AddCors(opt =>
@@ -50,7 +67,8 @@ var app = builder.Build();
 
 app.UseExceptionHandler();
 app.UseCors();
-app.UseStaticFiles(); // serves the built frontend (wwwroot) when published/portable
+// Build-time static asset manifest: precompressed variants and ETags, no per-request file probing.
+app.MapStaticAssets();
 
 // Ensure DB tables exist on startup
 using (var scope = app.Services.CreateScope())
@@ -84,7 +102,7 @@ using (var scope = app.Services.CreateScope())
 }
 
 // 5. Minimal API Endpoints
-app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
+app.MapGet("/health", () => new HealthResponse("ok"));
 
 // Auth: PBKDF2 password hashing + HMAC-SHA256 signed token
 app.MapPost(
@@ -259,9 +277,7 @@ app.MapPost(
 app.MapGet(
     "/api/matches/live",
     (ActiveMatchRegistry registry) =>
-        Results.Ok(
-            registry.ListAll().Select(m => m.GetCachedSnapshot()).Where(s => s is not null).ToList()
-        )
+        registry.ListAll().Select(m => m.GetCachedSnapshot()).OfType<MatchSnapshot>().ToList()
 );
 
 app.MapPost(
@@ -337,9 +353,6 @@ app.MapPost(
         if (PlayerFactory.TryResolveUser(auth, bearer) is null)
             throw new UnauthorizedAccessException("Login or guest session required.");
 
-        if (PlayerFactory.TryResolveUser(auth, bearer) is null)
-            throw new UnauthorizedAccessException("Login or guest session required.");
-
         if (req.InitialSeconds <= 0 || req.IncrementSeconds < 0)
             throw new ArgumentException("Invalid time control.");
 
@@ -352,8 +365,6 @@ app.MapPost(
         );
         if (found != 2)
             throw new KeyNotFoundException("One or both players were not found.");
-        if (req.InitialSeconds <= 0 || req.IncrementSeconds < 0)
-            throw new ArgumentException("Invalid time control.");
 
         var tc = new TimeControl(
             TimeSpan.FromSeconds(req.InitialSeconds),
@@ -595,7 +606,7 @@ app.MapPost(
 
         var pairing = matchmaking.Enqueue(entry);
         if (pairing is null)
-            return Results.Ok(new { Status = "waiting", QueueId = entry.QueueId });
+            return Results.Ok(new MatchmakingStatusResponse("waiting", QueueId: entry.QueueId));
 
         var (waiting, arrived) = pairing;
         bool arrivedWhite = Random.Shared.Next(2) == 0;
@@ -629,12 +640,7 @@ app.MapPost(
         matchmaking.RecordResult(waiting.QueueId, match.Id);
 
         return Results.Ok(
-            new
-            {
-                Status = "matched",
-                MatchId = match.Id,
-                QueueId = entry.QueueId,
-            }
+            new MatchmakingStatusResponse("matched", MatchId: match.Id, QueueId: entry.QueueId)
         );
     }
 );
@@ -651,10 +657,10 @@ app.MapGet(
             return Results.StatusCode(StatusCodes.Status403Forbidden);
 
         if (matchmaking.TryGetResult(queueId, out Guid? matchId))
-            return Results.Ok(new { Status = "matched", MatchId = matchId });
+            return Results.Ok(new MatchmakingStatusResponse("matched", MatchId: matchId));
         if (matchmaking.IsWaiting(queueId))
-            return Results.Ok(new { Status = "waiting", QueueId = queueId });
-        return Results.Ok(new { Status = "unknown" });
+            return Results.Ok(new MatchmakingStatusResponse("waiting", QueueId: queueId));
+        return Results.Ok(new MatchmakingStatusResponse("unknown"));
     }
 );
 

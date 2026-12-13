@@ -50,41 +50,64 @@ public sealed class ActiveMatch(
         return dests;
     }
 
-    private volatile object? _cachedSnapshot;
+    private volatile MatchSnapshot? _cachedSnapshot;
 
-    public object? GetCachedSnapshot() => _cachedSnapshot;
+    public MatchSnapshot? GetCachedSnapshot() => _cachedSnapshot;
 
     // Rebuilds the cached snapshot from the live board. Call only under GameSession.BoardLock;
     // hub threads read GetCachedSnapshot instead so they never race board make/unmake.
     public void RefreshSnapshot() => _cachedSnapshot = BuildSnapshot();
 
-    public object BuildSnapshot()
+    public MatchSnapshot BuildSnapshot()
     {
         string? checkSquare = GetCheckSquare();
-        return new
-        {
+        return new MatchSnapshot(
             MatchId,
             WhitePlayerId,
             BlackPlayerId,
             WhiteName,
             BlackName,
-            Fen = Session.Board.ToFen(),
-            SideToMove = Session.Board.SideToMove.ToString(),
-            WhiteRemaining = Session.WhiteRemainingNow,
-            BlackRemaining = Session.BlackRemainingNow,
-            ServerNowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-            Status = Session.Status.ToString(),
-            Category = Session.TimeControl.Category.ToString(),
-            Moves = Session.Moves.Select(UciProtocol.ToUci).ToList(),
-            MovesSan = Session.MovesSan.ToList(),
-            LegalDests = GetLegalDests(),
-            InCheck = checkSquare is not null,
-            CheckSquare = checkSquare,
-            DrawOfferBy = Session.DrawOfferBy?.ToString(),
-            TakebackBy = Session.TakebackBy?.ToString(),
-            ReadyWhite = WhiteHuman is null || WhiteHuman.IsReady,
-            ReadyBlack = BlackHuman is null || BlackHuman.IsReady,
-        };
+            Session.Board.ToFen(),
+            Session.Board.SideToMove.ToString(),
+            Session.WhiteRemainingNow,
+            Session.BlackRemainingNow,
+            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            Session.Status.ToString(),
+            Session.TimeControl.Category.ToString(),
+            Session.Moves.Select(UciProtocol.ToUci).ToList(),
+            Session.MovesSan.ToList(),
+            GetLegalDests(),
+            checkSquare is not null,
+            checkSquare,
+            Session.DrawOfferBy?.ToString(),
+            Session.TakebackBy?.ToString(),
+            WhiteHuman is null || WhiteHuman.IsReady,
+            BlackHuman is null || BlackHuman.IsReady
+        );
+    }
+
+    // Projects the per-move push from the snapshot just refreshed under the board lock, so
+    // legal destinations, check state and FEN are computed once per move instead of twice.
+    public MovePlayedPayload BuildMovePlayed(MovePlayedEvent e)
+    {
+        MatchSnapshot snapshot = _cachedSnapshot ?? BuildSnapshot();
+        return new MovePlayedPayload(
+            e.GameId,
+            UciProtocol.ToUci(e.Move),
+            e.San,
+            e.Side.ToString(),
+            snapshot.SideToMove,
+            e.WhiteRemaining,
+            e.BlackRemaining,
+            e.Ply,
+            snapshot.Fen,
+            snapshot.LegalDests,
+            snapshot.InCheck,
+            snapshot.CheckSquare,
+            snapshot.DrawOfferBy,
+            snapshot.TakebackBy,
+            snapshot.ServerNowMs
+        );
     }
 
     // Algebraic square of the side-to-move king when in check, otherwise null.
@@ -100,6 +123,50 @@ public sealed class ActiveMatch(
         return UciProtocol.SquareToAlgebraic(kingSq);
     }
 }
+
+// Wire shapes sent over HTTP and SignalR. Typed records keep camelCase JSON identical while
+// letting System.Text.Json and SignalR use source-generated metadata instead of reflection.
+public sealed record MatchSnapshot(
+    Guid MatchId,
+    Guid WhitePlayerId,
+    Guid BlackPlayerId,
+    string WhiteName,
+    string BlackName,
+    string Fen,
+    string SideToMove,
+    TimeSpan WhiteRemaining,
+    TimeSpan BlackRemaining,
+    long ServerNowMs,
+    string Status,
+    string Category,
+    List<string> Moves,
+    List<string> MovesSan,
+    Dictionary<string, List<string>> LegalDests,
+    bool InCheck,
+    string? CheckSquare,
+    string? DrawOfferBy,
+    string? TakebackBy,
+    bool ReadyWhite,
+    bool ReadyBlack
+);
+
+public sealed record MovePlayedPayload(
+    Guid GameId,
+    string Uci,
+    string San,
+    string Side,
+    string SideToMove,
+    TimeSpan WhiteRemaining,
+    TimeSpan BlackRemaining,
+    int Ply,
+    string Fen,
+    Dictionary<string, List<string>> LegalDests,
+    bool InCheck,
+    string? CheckSquare,
+    string? DrawOfferBy,
+    string? TakebackBy,
+    long ServerNowMs
+);
 
 public sealed class ActiveMatchRegistry
 {

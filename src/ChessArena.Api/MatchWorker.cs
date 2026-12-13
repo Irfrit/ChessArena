@@ -91,28 +91,11 @@ public sealed class MatchWorker(
 
             session.MovePlayed += e =>
             {
-                object payload;
+                MovePlayedPayload payload;
                 lock (active.Session.BoardLock)
                 {
                     active.RefreshSnapshot();
-                    payload = new
-                    {
-                        e.GameId,
-                        Uci = UciProtocol.ToUci(e.Move),
-                        e.San,
-                        Side = e.Side.ToString(),
-                        SideToMove = session.Board.SideToMove.ToString(),
-                        e.WhiteRemaining,
-                        e.BlackRemaining,
-                        e.Ply,
-                        Fen = session.Board.ToFen(),
-                        LegalDests = active.GetLegalDests(),
-                        InCheck = active.GetCheckSquare() is not null,
-                        CheckSquare = active.GetCheckSquare(),
-                        DrawOfferBy = session.DrawOfferBy?.ToString(),
-                        TakebackBy = session.TakebackBy?.ToString(),
-                        ServerNowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-                    };
+                    payload = active.BuildMovePlayed(e);
                 }
                 _ = hubContext.Clients.Group(group).SendAsync("MovePlayed", payload, ct);
             };
@@ -133,7 +116,7 @@ public sealed class MatchWorker(
             await repo.CompleteMatchAndUpdateEloAsync(job.MatchId, outcome, ct);
             await hubContext
                 .Clients.Group(group)
-                .SendAsync("GameEnded", new { job.MatchId, Outcome = outcome.ToString() }, ct);
+                .SendAsync("GameEnded", new GameEndedPayload(job.MatchId, outcome.ToString()), ct);
         }
         catch (Exception ex)
         {

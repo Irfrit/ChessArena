@@ -78,7 +78,19 @@ public static class GameRules
     public static GameStatus GetStatus(Board board, ReadOnlySpan<ulong> positionHistory = default)
     {
         Span<Move> legal = stackalloc Move[256];
-        if (GenerateLegalMoves(board, legal) == 0)
+        int count = GenerateLegalMoves(board, legal);
+        return GetStatus(board, positionHistory, legal[..count]);
+    }
+
+    // Overload for callers that already generated the legal moves (e.g. a game loop that
+    // needs the same list for SAN disambiguation and checkmate detection).
+    public static GameStatus GetStatus(
+        Board board,
+        ReadOnlySpan<ulong> positionHistory,
+        ReadOnlySpan<Move> legalMoves
+    )
+    {
+        if (legalMoves.Length == 0)
         {
             if (IsInCheck(board, board.SideToMove))
             {

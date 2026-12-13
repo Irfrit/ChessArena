@@ -6,12 +6,29 @@ using ChessArena.Domain;
 // ParseUci matches against legal moves so castling/EP/capture MoveFlags come back for free.
 public static class UciProtocol
 {
-    public static string SquareToAlgebraic(int sq)
+    // Square names are fixed for the life of the process: share them instead of allocating
+    // a fresh "e4" for every move in every snapshot sent to every spectator.
+    private static readonly string[] SquareNames = CreateSquareNames();
+
+    private static string[] CreateSquareNames()
     {
-        char file = (char)('a' + (sq % 8));
-        char rank = (char)('1' + (sq / 8));
-        return $"{file}{rank}";
+        var names = new string[64];
+        for (int sq = 0; sq < 64; sq++)
+        {
+            names[sq] = string.Create(
+                2,
+                sq,
+                static (span, value) =>
+                {
+                    span[0] = (char)('a' + (value & 7));
+                    span[1] = (char)('1' + (value >> 3));
+                }
+            );
+        }
+        return names;
     }
+
+    public static string SquareToAlgebraic(int sq) => SquareNames[sq];
 
     public static int ParseSquare(ReadOnlySpan<char> s)
     {
@@ -32,12 +49,17 @@ public static class UciProtocol
 
     public static string ToUci(Move move)
     {
-        string coords = SquareToAlgebraic(move.From) + SquareToAlgebraic(move.To);
-        if (!move.IsPromotion)
-        {
-            return coords;
-        }
-        return coords + "nbrq"[(int)move.Flags & 3];
+        int from = move.From;
+        int to = move.To;
+        bool promotion = move.IsPromotion;
+        Span<char> chars = stackalloc char[promotion ? 5 : 4];
+        chars[0] = (char)('a' + (from & 7));
+        chars[1] = (char)('1' + (from >> 3));
+        chars[2] = (char)('a' + (to & 7));
+        chars[3] = (char)('1' + (to >> 3));
+        if (promotion)
+            chars[4] = "nbrq"[(int)move.Flags & 3];
+        return new string(chars);
     }
 
     public static Move? ParseUci(string uci, Board board)

@@ -18,11 +18,13 @@ public sealed class BuiltInEnginePlayer : IMoveProvider
         UpperBound = 3, // failed to beat alpha (fail-low)
     }
 
+    // Field order packs into exactly 16 bytes (8 + 4 + 2 + 1 + 1), so the default 2^18 table
+    // is 4 MiB instead of 6 MiB and twice as many probes stay cache-resident.
     private struct TtEntry
     {
         public ulong Hash;
-        public Move BestMove;
         public int Score;
+        public Move BestMove;
         public byte Depth;
         public TtFlag Flag;
     }
@@ -33,6 +35,7 @@ public sealed class BuiltInEnginePlayer : IMoveProvider
     private readonly ulong[] _hashStack = new ulong[1024];
 
     private int _historyCount;
+    private int _eval; // White-positive material+PST, updated incrementally along the search path
     private long _nodes;
     private long _deadlineTicks;
     private bool _aborted;
@@ -41,10 +44,13 @@ public sealed class BuiltInEnginePlayer : IMoveProvider
     public BuiltInEnginePlayer(int maxDepth = 64, int ttSizePowerOfTwo = 18)
     {
         _maxDepth = maxDepth;
-        int ttSize = 1 << ttSizePowerOfTwo; // default: 262,144 entries (~6 MB)
+        int ttSize = 1 << ttSizePowerOfTwo; // default: 262,144 entries (4 MiB)
         _tt = new TtEntry[ttSize];
         _ttMask = (ulong)(ttSize - 1);
     }
+
+    // Drops all cached positions, e.g. between games on a long-lived engine instance.
+    public void ResetTranspositionTable() => Array.Clear(_tt);
 
     public Task<Move> GetBestMoveAsync(
         Board board,
@@ -70,6 +76,7 @@ public sealed class BuiltInEnginePlayer : IMoveProvider
         _nodes = 0;
         _aborted = false;
         _ct = ct;
+        _eval = Evaluator.WhiteScore(board);
         _deadlineTicks = timeLimit is TimeSpan limit
             ? Stopwatch.GetTimestamp() + (long)(limit.TotalSeconds * Stopwatch.Frequency)
             : long.MaxValue;
@@ -148,8 +155,10 @@ public sealed class BuiltInEnginePlayer : IMoveProvider
         }
 
         Span<Move> moves = stackalloc Move[256];
-        Span<int> scores = stackalloc int[256];
         int count = MoveGenerator.GeneratePseudoLegalMoves(board, moves);
+        // Size the score buffer to the actual move count (~35 typical, 256 worst case)
+        // instead of always reserving 1 KiB of stack per ply.
+        Span<int> scores = stackalloc int[count];
 
         for (int i = 0; i < count; i++)
             scores[i] = ScoreMove(board, moves[i], ttMove);
@@ -161,10 +170,13 @@ public sealed class BuiltInEnginePlayer : IMoveProvider
         {
             PickNextMove(moves, scores, i, count);
             Move move = moves[i];
+            int evalBefore = _eval;
+            int evalDelta = Evaluator.MoveDelta(board, move);
 
             if (!board.MakeMove(move, out UndoState undo))
                 continue;
 
+            _eval += evalDelta;
             legalMoves++;
             _hashStack[_historyCount++] = board.Hash;
 
@@ -172,6 +184,7 @@ public sealed class BuiltInEnginePlayer : IMoveProvider
 
             _historyCount--;
             board.UnmakeMove(move, in undo);
+            _eval = evalBefore;
 
             if (_aborted)
                 return 0;
@@ -216,38 +229,36 @@ public sealed class BuiltInEnginePlayer : IMoveProvider
         if ((++_nodes & 2047) == 0 && CheckTimeUp())
             return 0;
 
-        int standPat = Evaluator.Evaluate(board);
+        int standPat = board.SideToMove == Color.White ? _eval : -_eval;
         if (standPat >= beta)
             return beta;
         if (standPat > alpha)
             alpha = standPat;
 
-        Span<Move> moves = stackalloc Move[256];
-        Span<int> scores = stackalloc int[256];
-        int pseudoCount = MoveGenerator.GeneratePseudoLegalMoves(board, moves);
+        Span<Move> moves = stackalloc Move[128];
+        int captureCount = MoveGenerator.GeneratePseudoLegalCaptures(board, moves);
+        if (captureCount == 0)
+            return alpha;
 
-        // Compact only captures/promotions into the front of the span
-        int captureCount = 0;
-        for (int i = 0; i < pseudoCount; i++)
-        {
-            if (moves[i].IsCapture || moves[i].IsPromotion)
-            {
-                moves[captureCount] = moves[i];
-                scores[captureCount] = ScoreMove(board, moves[i], default);
-                captureCount++;
-            }
-        }
+        Span<int> scores = stackalloc int[128];
+        for (int i = 0; i < captureCount; i++)
+            scores[i] = ScoreMove(board, moves[i], default);
 
         for (int i = 0; i < captureCount; i++)
         {
             PickNextMove(moves, scores, i, captureCount);
             Move move = moves[i];
+            int evalBefore = _eval;
+            int evalDelta = Evaluator.MoveDelta(board, move);
 
             if (!board.MakeMove(move, out UndoState undo))
                 continue;
 
+            _eval += evalDelta;
+
             int score = -Quiesce(board, -beta, -alpha);
             board.UnmakeMove(move, in undo);
+            _eval = evalBefore;
 
             if (_aborted)
                 return 0;
@@ -269,12 +280,17 @@ public sealed class BuiltInEnginePlayer : IMoveProvider
 
         if (move.IsCapture)
         {
-            PieceType victim =
-                move.Flags == MoveFlags.EnPassant
-                    ? PieceType.Pawn
-                    : (PieceType)(board.Mailbox[move.To] % 6);
-            PieceType attacker = (PieceType)(board.Mailbox[move.From] % 6);
-            return 100_000 + Evaluator.PieceValues[(int)victim] * 10 - Evaluator.PieceValues[(int)attacker];
+            byte[] mailbox = board.Mailbox;
+            int[] values = Evaluator.PieceValues;
+
+            // Piece indices are 0..11; subtract 6 for Black instead of a modulo per move.
+            byte victimPiece =
+                move.Flags == MoveFlags.EnPassant ? (byte)PieceType.Pawn : mailbox[move.To];
+            byte attackerPiece = mailbox[move.From];
+            int victim = victimPiece >= 6 ? victimPiece - 6 : victimPiece;
+            int attacker = attackerPiece >= 6 ? attackerPiece - 6 : attackerPiece;
+
+            return 100_000 + values[victim] * 10 - values[attacker];
         }
 
         if (move.IsPromotion)

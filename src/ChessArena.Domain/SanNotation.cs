@@ -5,6 +5,15 @@ public static class SanNotation
     // Formats a move in SAN before it is played on the board.
     public static string Format(Board board, Move move)
     {
+        Span<Move> legal = stackalloc Move[256];
+        int count = GameRules.GenerateLegalMoves(board, legal);
+        return FormatWithoutSuffix(board, move, legal[..count]) + Suffix(board, move);
+    }
+
+    // Same format without the check/mate suffix. Callers that play the move immediately can
+    // derive "+"/"#" from the resulting position and skip this method's extra make/unmake.
+    public static string FormatWithoutSuffix(Board board, Move move, ReadOnlySpan<Move> legalMoves)
+    {
         int from = move.From;
         int to = move.To;
         string san;
@@ -28,13 +37,13 @@ public static class SanNotation
             {
                 san =
                     PieceLetter(pieceType)
-                    + Disambiguation(board, move, pieceType)
+                    + Disambiguation(board, move, pieceType, legalMoves)
                     + (isCapture ? "x" : "")
                     + Algebraic(to);
             }
         }
 
-        return san + Suffix(board, move);
+        return san;
     }
 
     public static List<string> FormatGame(IReadOnlyList<Move> moves)
@@ -82,18 +91,20 @@ public static class SanNotation
 
     private static string Algebraic(int sq) => $"{(char)('a' + sq % 8)}{(char)('1' + sq / 8)}";
 
-    private static string Disambiguation(Board board, Move move, PieceType pieceType)
+    private static string Disambiguation(
+        Board board,
+        Move move,
+        PieceType pieceType,
+        ReadOnlySpan<Move> legalMoves
+    )
     {
-        Span<Move> legal = stackalloc Move[256];
-        int count = GameRules.GenerateLegalMoves(board, legal);
-
         bool anyOther = false;
         bool othersShareFile = false;
         bool othersShareRank = false;
 
-        for (int i = 0; i < count; i++)
+        for (int i = 0; i < legalMoves.Length; i++)
         {
-            Move other = legal[i];
+            Move other = legalMoves[i];
             if (other.To != move.To || other.From == move.From)
                 continue;
             if ((PieceType)(board.Mailbox[other.From] % 6) != pieceType)

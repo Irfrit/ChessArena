@@ -1,7 +1,6 @@
 namespace ChessArena.Application;
 
 using System.Diagnostics;
-using System.Runtime.InteropServices;
 using ChessArena.Domain;
 
 public readonly record struct MovePlayedEvent(
@@ -24,7 +23,9 @@ public sealed class GameSession
 
     private readonly List<string> _sans = [];
 
-    private readonly List<ulong> _history = [];
+    // Flat history buffer: providers get a ReadOnlyMemory view without a per-turn ToArray copy.
+    private ulong[] _history = new ulong[256];
+    private int _historyCount;
 
     public Guid Id { get; }
     public Board Board { get; }
@@ -87,7 +88,8 @@ public sealed class GameSession
 
         Board = initialBoard ?? Board.FromFen();
         Id = id ?? Guid.NewGuid();
-        _history.Add(Board.Hash);
+        _history[0] = Board.Hash;
+        _historyCount = 1;
     }
 
     // Completes when the turn flips to `side` (or immediately if it's already their turn).
@@ -207,7 +209,7 @@ public sealed class GameSession
             {
                 move = await provider.GetBestMoveAsync(
                     Board,
-                    _history.ToArray(),
+                    _history.AsMemory(0, _historyCount),
                     remaining,
                     TimeControl.Increment,
                     moveCts.Token
@@ -245,19 +247,15 @@ public sealed class GameSession
                 );
             }
 
-            // Board mutation section (legal check + SAN + make) is serialized against hub-side parsing.
-            string san;
-            bool legal;
-            bool applied;
-            UndoState undo = default;
+            // Board mutation section (legal check + SAN + make + status) is serialized against
+            // hub-side parsing, and shares one legal-move list for SAN and end-of-game rules.
+            AppliedMoveResult result;
             lock (BoardLock)
             {
-                legal = IsLegalMove(move);
-                san = legal ? SanNotation.Format(Board, move) : "";
-                applied = legal && Board.MakeMove(move, out undo);
+                result = ApplyMove(move);
             }
 
-            if (!legal || !applied)
+            if (!result.Legal || !result.Applied)
             {
                 return EndGame(
                     side == Color.White
@@ -268,9 +266,9 @@ public sealed class GameSession
 
             SetRemaining(side, afterMove + TimeControl.Increment);
             _moves.Add(move);
-            _sans.Add(san);
-            _history.Add(Board.Hash);
-            _undoStack.Add(undo);
+            _sans.Add(result.San);
+            _undoStack.Add(result.Undo);
+            Status = result.Status;
             lock (_actionGate)
             {
                 _drawOfferBy = null; // any played move lapses a pending draw offer
@@ -286,13 +284,11 @@ public sealed class GameSession
                     WhiteRemaining,
                     BlackRemaining,
                     _moves.Count,
-                    san
+                    result.San
                 )
             );
 
             PulseTurnWaiters();
-
-            Status = GameRules.GetStatus(Board, CollectionsMarshal.AsSpan(_history));
         }
 
         return EndGame(Status);
@@ -310,16 +306,61 @@ public sealed class GameSession
         }
     }
 
-    private bool IsLegalMove(Move candidate)
+    private readonly record struct AppliedMoveResult(
+        bool Legal,
+        bool Applied,
+        string San,
+        UndoState Undo,
+        GameStatus Status
+    );
+
+    // Runs under BoardLock. One legal-move generation validates the move and feeds SAN
+    // disambiguation; a second, for the opponent's reply, classifies mate/stalemate/draws.
+    // Doing all of it here also keeps make/unmake off the board while hub threads may read it.
+    private AppliedMoveResult ApplyMove(Move move)
     {
         Span<Move> legal = stackalloc Move[256];
-        int count = GameRules.GenerateLegalMoves(Board, legal);
-        for (int i = 0; i < count; i++)
+        int legalCount = GameRules.GenerateLegalMoves(Board, legal);
+
+        bool isLegal = false;
+        for (int i = 0; i < legalCount; i++)
         {
-            if (legal[i].Raw == candidate.Raw)
-                return true;
+            if (legal[i].Raw == move.Raw)
+            {
+                isLegal = true;
+                break;
+            }
         }
-        return false;
+
+        if (!isLegal)
+            return new AppliedMoveResult(false, false, "", default, GameStatus.InProgress);
+
+        string san = SanNotation.FormatWithoutSuffix(Board, move, legal[..legalCount]);
+
+        if (!Board.MakeMove(move, out UndoState undo))
+            return new AppliedMoveResult(true, false, san, default, GameStatus.InProgress);
+
+        PushHistory(Board.Hash);
+
+        Span<Move> reply = stackalloc Move[256];
+        int replyCount = GameRules.GenerateLegalMoves(Board, reply);
+        if (GameRules.IsInCheck(Board, Board.SideToMove))
+            san += replyCount == 0 ? "#" : "+";
+
+        GameStatus status = GameRules.GetStatus(
+            Board,
+            _history.AsSpan(0, _historyCount),
+            reply[..replyCount]
+        );
+
+        return new AppliedMoveResult(true, true, san, undo, status);
+    }
+
+    private void PushHistory(ulong hash)
+    {
+        if (_historyCount == _history.Length)
+            Array.Resize(ref _history, _history.Length * 2);
+        _history[_historyCount++] = hash;
     }
 
     private readonly object _actionGate = new();
@@ -474,7 +515,7 @@ public sealed class GameSession
                 _moves.RemoveAt(_moves.Count - 1);
                 _sans.RemoveAt(_sans.Count - 1);
                 _undoStack.RemoveAt(_undoStack.Count - 1);
-                _history.RemoveAt(_history.Count - 1);
+                _historyCount--;
             }
         }
 

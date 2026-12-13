@@ -35,6 +35,12 @@ if (args.Contains("movegen", StringComparer.OrdinalIgnoreCase))
     return;
 }
 
+if (args.Contains("engine", StringComparer.OrdinalIgnoreCase))
+{
+    BenchmarkRunner.Run<EngineBenchmarks>(config, args.Skip(1).ToArray());
+    return;
+}
+
 
 if (args.Contains("load", StringComparer.OrdinalIgnoreCase))
 {

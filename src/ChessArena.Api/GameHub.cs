@@ -147,7 +147,7 @@ public sealed class GameHub(ActiveMatchRegistry registry, AuthService auth) : Hu
         if (ok)
             await Clients
                 .Group(matchId.ToString())
-                .SendAsync("DrawOffered", new { matchId, by = color.ToString() });
+                .SendAsync("DrawOffered", new OfferEventPayload(matchId, color.ToString()));
         return ok;
     }
 
@@ -165,7 +165,7 @@ public sealed class GameHub(ActiveMatchRegistry registry, AuthService auth) : Hu
         if (ok)
             await Clients
                 .Group(matchId.ToString())
-                .SendAsync("DrawOfferDeclined", new { matchId, by = color.ToString() });
+                .SendAsync("DrawOfferDeclined", new OfferEventPayload(matchId, color.ToString()));
         return ok;
     }
 
@@ -180,7 +180,7 @@ public sealed class GameHub(ActiveMatchRegistry registry, AuthService auth) : Hu
         if (ok)
             await Clients
                 .Group(matchId.ToString())
-                .SendAsync("TakebackOffered", new { matchId, by = color.ToString() });
+                .SendAsync("TakebackOffered", new OfferEventPayload(matchId, color.ToString()));
         return ok;
     }
 
@@ -198,7 +198,7 @@ public sealed class GameHub(ActiveMatchRegistry registry, AuthService auth) : Hu
         if (ok)
             await Clients
                 .Group(matchId.ToString())
-                .SendAsync("TakebackDeclined", new { matchId, by = color.ToString() });
+                .SendAsync("TakebackDeclined", new OfferEventPayload(matchId, color.ToString()));
         return ok;
     }
 }

@@ -3,7 +3,7 @@ using System.Text;
 
 namespace ChessArena.Domain;
 
-// Stack-only snapshot of the 4 fields irreversibly overwritten by MakeMove.
+// Stack-only snapshot of the fields irreversibly overwritten by MakeMove.
 public readonly record struct UndoState(
     byte CapturedPieces,
     CastlingRights Castling,
@@ -172,7 +172,7 @@ public sealed class Board
         {
             if (flags == MoveFlags.EnPassant)
             {
-                int epCapSq = us == Color.White ? to - 8 : to + 8;
+                int epCapSq = to + (usInt << 4) - 8; // White: to - 8, Black: to + 8
                 byte epIdx = mb[epCapSq];
                 ulong epMask = ~(1UL << epCapSq);
                 bb[epIdx] &= epMask;
@@ -202,8 +202,8 @@ public sealed class Board
             if (flags == MoveFlags.KingCastle)
             {
                 int rookIdx = usInt * 6 + (int)PieceType.Rook;
-                int rFrom = us == Color.White ? (int)Square.H1 : (int)Square.H8;
-                int rTo = us == Color.White ? (int)Square.F1 : (int)Square.F8;
+                int rFrom = (int)Square.H1 + usInt * 56;
+                int rTo = (int)Square.F1 + usInt * 56;
                 ulong rookFromTo = (1UL << rFrom) | (1UL << rTo);
                 bb[rookIdx] ^= rookFromTo;
                 occ[usInt] ^= rookFromTo;
@@ -215,8 +215,8 @@ public sealed class Board
             else if (flags == MoveFlags.QueenCastle)
             {
                 int rookIdx = usInt * 6 + (int)PieceType.Rook;
-                int rFrom = us == Color.White ? (int)Square.A1 : (int)Square.A8;
-                int rTo = us == Color.White ? (int)Square.D1 : (int)Square.D8;
+                int rFrom = (int)Square.A1 + usInt * 56;
+                int rTo = (int)Square.D1 + usInt * 56;
                 ulong rookFromTo = (1UL << rFrom) | (1UL << rTo);
                 bb[rookIdx] ^= rookFromTo;
                 occ[usInt] ^= rookFromTo;
@@ -264,7 +264,7 @@ public sealed class Board
         if (oldEp != -1)
             hash ^= Zobrist.EnPassantFileKeys[oldEp & 7];
         int newEp =
-            flags == MoveFlags.DoublePawnPush ? (us == Color.White ? from + 8 : from - 8) : -1;
+            flags == MoveFlags.DoublePawnPush ? from + 8 - (usInt << 4) : -1; // White: +8, Black: -8
         EnPassantSquare = newEp;
         if (newEp != -1)
             hash ^= Zobrist.EnPassantFileKeys[newEp & 7];
@@ -324,7 +324,7 @@ public sealed class Board
 
             if (flags == MoveFlags.EnPassant)
             {
-                int epCapSq = us == Color.White ? to - 8 : to + 8;
+                int epCapSq = to + (usInt << 4) - 8; // White: to - 8, Black: to + 8
                 int pawnIdx = themInt * 6 + (int)PieceType.Pawn;
                 ulong epBit = 1UL << epCapSq;
                 bb[pawnIdx] |= epBit;
@@ -343,8 +343,8 @@ public sealed class Board
             else if (flags == MoveFlags.KingCastle)
             {
                 int rookIdx = usInt * 6 + (int)PieceType.Rook;
-                int rFrom = us == Color.White ? (int)Square.H1 : (int)Square.H8;
-                int rTo = us == Color.White ? (int)Square.F1 : (int)Square.F8;
+                int rFrom = (int)Square.H1 + usInt * 56;
+                int rTo = (int)Square.F1 + usInt * 56;
                 ulong rookFromTo = (1UL << rFrom) | (1UL << rTo);
                 bb[rookIdx] ^= rookFromTo;
                 occ[usInt] ^= rookFromTo;
@@ -355,8 +355,8 @@ public sealed class Board
             else if (flags == MoveFlags.QueenCastle)
             {
                 int rookIdx = usInt * 6 + (int)PieceType.Rook;
-                int rFrom = us == Color.White ? (int)Square.A1 : (int)Square.A8;
-                int rTo = us == Color.White ? (int)Square.D1 : (int)Square.D8;
+                int rFrom = (int)Square.A1 + usInt * 56;
+                int rTo = (int)Square.D1 + usInt * 56;
                 ulong rookFromTo = (1UL << rFrom) | (1UL << rTo);
                 bb[rookIdx] ^= rookFromTo;
                 occ[usInt] ^= rookFromTo;
