@@ -251,6 +251,10 @@
   let hub: HubConnection | null = null;
 
   let isLiveMatch = $derived(statusText.startsWith('Live') && bothReady);
+  let opponentIsBot = $derived.by(() => {
+    const oppId = myColor === 'white' ? activeBlackId : myColor === 'black' ? activeWhiteId : null;
+    return oppId ? (players.find((p) => p.id === oppId)?.isbot ?? false) : false;
+  });
   let whiteDisplaySecs = $derived(
     tickingRemaining(whiteSecs, turnColor === 'white', isLiveMatch, nowMs - clockAtMs)
   );
@@ -1065,7 +1069,7 @@
     hub.on('DrawOffered', (ev: { matchId: string; by: string }) => {
       if (ev.matchId !== activeMatchId) return;
       drawOfferBy = normColor(ev.by);
-      noticeMsg = ev.by === myColor ? 'Draw offered — waiting for opponent…' : 'Opponent offers a draw.';
+      noticeMsg = drawOfferBy === myColor ? 'Draw offered — waiting for opponent…' : 'Opponent offers a draw.';
     });
 
     hub.on('DrawOfferDeclined', (ev: { matchId: string; by: string }) => {
@@ -1520,34 +1524,36 @@
             <button onclick={() => (confirmAction = 'resign')}>Resign</button>
           {/if}
 
-          {#if drawOfferBy === myColor}
-            <span class="pill">Draw offered — waiting…</span>
-          {:else if drawOfferBy && drawOfferBy !== myColor}
-            <span>Opponent offers a draw</span>
-            <button class="primary" onclick={handleAcceptDraw}>Accept</button>
-            <button onclick={handleDeclineDraw}>Decline</button>
-          {:else if confirmAction === 'offer'}
-            <span>Offer a draw?</span>
-            <button class="primary" onclick={handleOfferDraw}>Send offer</button>
-            <button onclick={() => (confirmAction = null)}>Cancel</button>
-          {:else}
-            <button
-              onclick={() => (confirmAction = 'offer')}
-              disabled={turnColor !== myColor}
-              title={turnColor !== myColor ? 'Draw offers are made on your turn' : 'Offer a draw'}
-            >
-              Offer Draw
-            </button>
-          {/if}
+          {#if !opponentIsBot}
+            {#if drawOfferBy === myColor}
+              <span class="pill">Draw offered — waiting…</span>
+            {:else if drawOfferBy && drawOfferBy !== myColor}
+              <span>Opponent offers a draw</span>
+              <button class="primary" onclick={handleAcceptDraw}>Accept</button>
+              <button onclick={handleDeclineDraw}>Decline</button>
+            {:else if confirmAction === 'offer'}
+              <span>Offer a draw?</span>
+              <button class="primary" onclick={handleOfferDraw}>Send offer</button>
+              <button onclick={() => (confirmAction = null)}>Cancel</button>
+            {:else}
+              <button
+                onclick={() => (confirmAction = 'offer')}
+                disabled={turnColor !== myColor}
+                title={turnColor !== myColor ? 'Draw offers are made on your turn' : 'Offer a draw'}
+              >
+                Offer Draw
+              </button>
+            {/if}
 
-          {#if takebackBy === myColor}
-            <span class="pill">Takeback offered — waiting…</span>
-          {:else if takebackBy && takebackBy !== myColor}
-            <span>Opponent offers a takeback</span>
-            <button class="primary" onclick={handleAcceptTakeback}>Accept</button>
-            <button onclick={handleDeclineTakeback}>Decline</button>
-          {:else if lastMover === myColor}
-            <button onclick={handleOfferTakeback} title="Offer to undo the last move(s)">Takeback</button>
+            {#if takebackBy === myColor}
+              <span class="pill">Takeback offered — waiting…</span>
+            {:else if takebackBy && takebackBy !== myColor}
+              <span>Opponent offers a takeback</span>
+              <button class="primary" onclick={handleAcceptTakeback}>Accept</button>
+              <button onclick={handleDeclineTakeback}>Decline</button>
+            {:else if lastMover === myColor}
+              <button onclick={handleOfferTakeback} title="Offer to undo the last move(s)">Takeback</button>
+            {/if}
           {/if}
         </div>
       {/if}

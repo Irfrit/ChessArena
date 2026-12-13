@@ -140,6 +140,9 @@ public sealed class GameHub(ActiveMatchRegistry registry, AuthService auth) : Hu
     {
         if (!TryResolvePlayer(matchId, token, out var active, out var color))
             return false;
+        // Bots cannot respond to draw offers.
+        if ((color == Color.White ? active!.BlackHuman : active!.WhiteHuman) is null)
+            return false;
         bool ok = active!.Session.TryOfferDraw(color);
         if (ok)
             await Clients
@@ -169,6 +172,9 @@ public sealed class GameHub(ActiveMatchRegistry registry, AuthService auth) : Hu
     public async Task<bool> OfferTakeback(Guid matchId, string token)
     {
         if (!TryResolvePlayer(matchId, token, out var active, out var color))
+            return false;
+        // Bots cannot respond to takeback offers.
+        if ((color == Color.White ? active!.BlackHuman : active!.WhiteHuman) is null)
             return false;
         bool ok = active!.Session.TryOfferTakeback(color);
         if (ok)
