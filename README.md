@@ -55,6 +55,18 @@ flowchart LR
 | Automated behaviour tests | 150/150 xUnit tests (`Perft`, Zobrist, SAN, EF Core, SignalR Hub, HTTP API) and 16/16 Vitest frontend tests |
 | Benchmarks | `BenchmarkDotNet` (`[MemoryDiagnoser]`, `0 B` allocated) and a multi-threaded contention harness |
 
+### External NuGet packages
+
+| Package | Project | Why it is used |
+| --- | --- | --- |
+| `Serilog.AspNetCore` | `ChessArena.Api` | Structured console/request/exception logging integrated with `ILogger` and `GlobalExceptionHandler` |
+| `Microsoft.EntityFrameworkCore.Sqlite` | `ChessArena.Infrastructure` | Zero-setup local SQLite persistence and fast isolated database tests |
+| `Npgsql.EntityFrameworkCore.PostgreSQL` | `ChessArena.Infrastructure` | Production PostgreSQL provider for EF Core when `ConnectionStrings__Postgres` is configured |
+| `BenchmarkDotNet` | `ChessArena.Benchmarks` | Statistically rigorous microbenchmarking with confidence intervals and `[MemoryDiagnoser]` allocation checks |
+| `xunit` / `xunit.runner.visualstudio` | `ChessArena.Tests` | Automated unit and behaviour test runner |
+| `Microsoft.AspNetCore.Mvc.Testing` | `ChessArena.Tests` | In-memory `WebApplicationFactory` integration tests for HTTP Minimal API endpoints |
+| `Microsoft.AspNetCore.SignalR.Client` | `ChessArena.Tests` | End-to-end real-time SignalR `GameHub` behaviour tests |
+
 ## How each layer works
 
 ### 1. Chess engine (`ChessArena.Domain`)
@@ -84,7 +96,7 @@ flowchart LR
 
 ## Benchmarks
 
-Measured with .NET 11 and BenchmarkDotNet 0.15.8 (`InProcessEmitToolchain`, `[MemoryDiagnoser]`, `0 B` allocated across all engine and move-generation hot paths).
+Measured with .NET 11 and BenchmarkDotNet 0.15.8 (`Job.ShortRun`, `InProcessEmitToolchain`, 5 warmup + 15 measurement iterations, `[MemoryDiagnoser]`, `0 B` allocated across all engine and move-generation hot paths; harness in [`benchmarks/ChessArena.Benchmarks/Program.cs`](benchmarks/ChessArena.Benchmarks/Program.cs)). Slider benchmarks use `OperationsPerInvoke = 1024` over deterministic `Random(42)` occupancy masks.
 
 ### 1. Sliding-piece attack lookups: hardware `PEXT` vs. microcoded `PEXT`
 
@@ -211,8 +223,11 @@ dotnet test -c Release
 # Frontend typecheck and Vitest suite (16 tests)
 npm --prefix frontend run check && npm --prefix frontend test
 
-# BenchmarkDotNet and multi-threaded load suites
-dotnet run -c Release --project benchmarks/ChessArena.Benchmarks
+# BenchmarkDotNet suites (5 warmup + 15 measurement iterations, InProcessEmitToolchain)
+dotnet run -c Release --project benchmarks/ChessArena.Benchmarks            # SliderBenchmarks (default)
+dotnet run -c Release --project benchmarks/ChessArena.Benchmarks -- movegen # MoveGenBenchmarks (Kiwipete)
+dotnet run -c Release --project benchmarks/ChessArena.Benchmarks -- queue   # QueueBenchmarks (single-thread)
+dotnet run -c Release --project benchmarks/ChessArena.Benchmarks -- load    # LoadBenchmarks (multi-thread)
 ```
 
 Uses local SQLite (`chessarena.db`) by default; set `ConnectionStrings__Postgres` for PostgreSQL, `Auth__Secret` for public deployments, and `DOCKER_HOST` if using rootless Docker for UCI bots.
@@ -241,3 +256,7 @@ Uses local SQLite (`chessarena.db`) by default; set `ConnectionStrings__Postgres
 - [x] API and real-time layer (`ChessArena.Api`): Minimal API REST endpoints, `AuthService`, SignalR `GameHub`, `ActiveMatchRegistry`, `MatchWorker`, `InviteExpiryWorker`, `GlobalExceptionHandler`, Serilog (150/150 passing)
 - [x] Frontend: Svelte 5 and `chessground` live board, lobby, bot code editor, invite links, matchmaking, leaderboard (16/16 passing)
 - [x] Benchmarks: hardware vs. microcoded `PEXT`, Naive vs. Bitboard MoveGen (15-iteration CI), `lock+Queue` vs. `Channel` under load
+
+## Author and division of work
+
+Individual project by **Patryk Różański** — responsible for the full architecture and implementation across all layers (`ChessArena.Domain` engine, `ChessArena.Application` services, `ChessArena.Infrastructure` EF Core & Docker UCI runner, `ChessArena.Api` REST/SignalR backend, `ChessArena.Tests`, `ChessArena.Benchmarks`, and the Svelte 5 frontend).

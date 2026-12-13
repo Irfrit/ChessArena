@@ -1,7 +1,9 @@
 namespace ChessArena.Infrastructure;
 
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Text;
+using Microsoft.Extensions.Logging;
 
 // Packages user-pasted bot source into a local Docker image that speaks UCI over stdio.
 public static class PastedBotBuilder
@@ -61,7 +63,8 @@ public static class PastedBotBuilder
     public static async Task<BuiltBotImage> BuildAsync(
         string? language,
         string? sourceCode,
-        CancellationToken ct = default
+        CancellationToken ct = default,
+        ILogger? logger = null
     )
     {
         string lang = NormalizeLanguage(language);
@@ -114,15 +117,16 @@ public static class PastedBotBuilder
                 {
                     process.Kill(entireProcessTree: true);
                 }
-                catch
-                { /* already gone */
+                catch (Exception ex) when (ex is InvalidOperationException or Win32Exception)
+                {
+                    logger?.LogDebug(ex, "Docker build process already exited before Kill.");
                 }
                 throw new ArgumentException(
-                    $"Bot build timed out after 180s. Output:\n{Tail(await SafeRead(stderrTask) + await SafeRead(stdoutTask))}"
+                    $"Bot build timed out after 180s. Output:\n{Tail(await SafeRead(stderrTask, logger) + await SafeRead(stdoutTask, logger))}"
                 );
             }
 
-            string log = await SafeRead(stderrTask) + await SafeRead(stdoutTask);
+            string log = await SafeRead(stderrTask, logger) + await SafeRead(stdoutTask, logger);
             if (process.ExitCode != 0)
                 throw new ArgumentException(
                     $"Bot failed to build into a Docker image.\n{Tail(log)}"
@@ -136,20 +140,22 @@ public static class PastedBotBuilder
             {
                 Directory.Delete(dir, recursive: true);
             }
-            catch
-            { /* best-effort */
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                logger?.LogDebug(ex, "Failed to clean up temporary bot build directory {Dir}.", dir);
             }
         }
     }
 
-    private static async Task<string> SafeRead(Task<string> task)
+    private static async Task<string> SafeRead(Task<string> task, ILogger? logger)
     {
         try
         {
             return await task;
         }
-        catch
+        catch (Exception ex) when (ex is OperationCanceledException or IOException)
         {
+            logger?.LogDebug(ex, "Could not read docker build output stream.");
             return "";
         }
     }

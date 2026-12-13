@@ -185,6 +185,7 @@ app.MapPost(
         HttpRequest http,
         AppDbContext db,
         AuthService auth,
+        ILoggerFactory loggerFactory,
         CancellationToken ct
     ) =>
     {
@@ -206,7 +207,12 @@ app.MapPost(
         if (!string.IsNullOrWhiteSpace(req.SourceCode))
         {
             string Language = PastedBotBuilder.NormalizeLanguage(req.Language);
-            var built = await PastedBotBuilder.BuildAsync(Language, req.SourceCode, ct);
+            var built = await PastedBotBuilder.BuildAsync(
+                Language,
+                req.SourceCode,
+                ct,
+                loggerFactory.CreateLogger("PastedBotBuilder")
+            );
             dockerImageTag = built.Tag;
         }
 
@@ -793,7 +799,7 @@ internal static class PlayerFactory
         {
             return auth.ValidateToken(token);
         }
-        catch
+        catch (Exception ex) when (ex is UnauthorizedAccessException or FormatException)
         {
             return null;
         }

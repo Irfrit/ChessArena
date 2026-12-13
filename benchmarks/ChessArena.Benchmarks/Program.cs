@@ -22,7 +22,12 @@ if (args.Contains("export-tables", StringComparer.OrdinalIgnoreCase))
 
 var config = ManualConfig
     .Create(DefaultConfig.Instance)
-    .AddJob(Job.ShortRun.WithToolchain(InProcessEmitToolchain.Instance));
+    .AddJob(
+        Job.ShortRun
+            .WithWarmupCount(5)
+            .WithIterationCount(15)
+            .WithToolchain(InProcessEmitToolchain.Instance)
+    );
 
 if (args.Contains("movegen", StringComparer.OrdinalIgnoreCase))
 {
