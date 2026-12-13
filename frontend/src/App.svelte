@@ -871,8 +871,12 @@
         await refreshAll();
       }
       const me = players.find((p) => p.id === sess!.id);
+      if (!me) {
+        errorMsg = 'Your saved session is not on this server — click Logout and sign in again.';
+        return;
+      }
       const bot = players.find((p) => p.id === botOpponentId && p.isbot);
-      if (!me || !bot) {
+      if (!bot) {
         errorMsg = 'Pick a bot opponent (register one in the Bots tab if the list is empty).';
         return;
       }
