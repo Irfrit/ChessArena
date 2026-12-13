@@ -3,6 +3,7 @@ using BenchmarkDotNet.Configs;
 using BenchmarkDotNet.Jobs;
 using BenchmarkDotNet.Running;
 using BenchmarkDotNet.Toolchains.InProcess.Emit;
+using ChessArena.Benchmarks;
 using ChessArena.Domain;
 
 if (args.Contains("print-magics", StringComparer.OrdinalIgnoreCase))
@@ -23,7 +24,27 @@ var config = ManualConfig
     .Create(DefaultConfig.Instance)
     .AddJob(Job.ShortRun.WithToolchain(InProcessEmitToolchain.Instance));
 
-BenchmarkRunner.Run<SliderBenchmarks>(config);
+if (args.Contains("movegen", StringComparer.OrdinalIgnoreCase))
+{
+    BenchmarkRunner.Run<MoveGenBenchmarks>(config, args.Skip(1).ToArray());
+    return;
+}
+
+
+if (args.Contains("load", StringComparer.OrdinalIgnoreCase))
+{
+    await LoadBenchmarks.RunAsync();
+    return;
+}
+
+
+if (args.Contains("queue", StringComparer.OrdinalIgnoreCase))
+{
+    BenchmarkRunner.Run<QueueBenchmarks>(config, args.Skip(1).ToArray());
+    return;
+}
+
+BenchmarkRunner.Run<SliderBenchmarks>(config, args);
 
 PrintTableSize("PEXT", SliderAttacks.PextTableLength);
 PrintTableSize("Plain magic", SliderAttacks.PlainMagicTableLength);
@@ -161,5 +182,4 @@ public class SliderBenchmarks
             acc ^= SliderAttacks.GetQueenAttacksFancyMagic(_sq[i], _occ[i]);
         return acc;
     }
-
 }
