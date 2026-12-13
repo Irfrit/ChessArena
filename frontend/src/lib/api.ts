@@ -228,6 +228,7 @@ export async function startMatch(params: {
   incrementSeconds: number;
   whiteDepth: number;
   blackDepth: number;
+  token: string;
 }): Promise<{ id: string; category: TimeControlCategory }> {
   const makeSpec = (p: PlayerDto, depth: number) => {
     if (!p.isbot) return { kind: 2, dockerImageTag: null, maxDepth: depth }; // PlayerKind.Human = 2
@@ -237,7 +238,10 @@ export async function startMatch(params: {
 
   const res = await fetch(`${API_BASE}/api/matches`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${params.token}`,
+    },
     body: JSON.stringify({
       whitePlayerId: params.whitePlayer.id,
       blackPlayerId: params.blackPlayer.id,
@@ -265,14 +269,19 @@ export async function enqueueMatchmaking(params: {
   return res.json();
 }
 
-export async function pollMatchmaking(queueId: string): Promise<MatchmakingResultDto> {
-  const res = await fetch(`${API_BASE}/api/matchmaking/${queueId}`);
+export async function pollMatchmaking(queueId: string, token: string): Promise<MatchmakingResultDto> {
+  const res = await fetch(`${API_BASE}/api/matchmaking/${queueId}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
   if (!res.ok) throw new Error(await readError(res, 'Failed to poll matchmaking'));
   return res.json();
 }
 
-export async function cancelMatchmaking(queueId: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/api/matchmaking/${queueId}/cancel`, { method: 'POST' });
+export async function cancelMatchmaking(queueId: string, token: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/api/matchmaking/${queueId}/cancel`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+  });
   if (!res.ok) throw new Error(await readError(res, 'Failed to cancel matchmaking'));
 }
 

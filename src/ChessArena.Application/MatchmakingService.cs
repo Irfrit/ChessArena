@@ -19,6 +19,7 @@ public sealed class MatchmakingService
     private readonly object _lock = new();
     private readonly List<MatchmakingEntry> _queue = [];
     private readonly Dictionary<Guid, Guid> _results = []; // queueId -> matchId
+    private readonly Dictionary<Guid, Guid> _owners = []; // queueId -> playerId
 
     public int WaitingCount
     {
@@ -36,6 +37,8 @@ public sealed class MatchmakingService
     {
         lock (_lock)
         {
+            _owners[entry.QueueId] = entry.PlayerId;
+
             Prune();
             _queue.RemoveAll(e => e.PlayerId == entry.PlayerId); // re-queue replaces your ticket
 
@@ -106,6 +109,7 @@ public sealed class MatchmakingService
     {
         lock (_lock)
         {
+            _owners.Remove(queueId);
             _queue.RemoveAll(e => e.QueueId == queueId);
             _results.Remove(queueId);
         }
@@ -116,5 +120,13 @@ public sealed class MatchmakingService
     {
         var cutoff = DateTimeOffset.UtcNow - EntryTtl;
         _queue.RemoveAll(e => e.EnqueuedAt < cutoff);
+    }
+
+    public bool TryGetOwner(Guid queueId, out Guid playerId)
+    {
+        lock (_lock)
+        {
+            return _owners.TryGetValue(queueId, out playerId);
+        }
     }
 }

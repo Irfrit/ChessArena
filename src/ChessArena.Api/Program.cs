@@ -99,8 +99,10 @@ app.MapPost(
             throw new ArgumentException("Username and password (min 4 chars) are required.");
 
         string trimmed = req.Name.Trim();
+        if (trimmed.Contains('|'))
+            throw new ArgumentException("Username cannot contain the '|' character.");
         if (await db.Players.AnyAsync(p => p.Name == trimmed, ct))
-            throw new ArgumentException($"Username '{trimmed}' is already taken.");
+            return Results.Conflict($"Username '{trimmed}' is already taken.");
 
         var player = new PlayerEntity
         {
@@ -139,6 +141,8 @@ app.MapPost(
     "/api/auth/login",
     async (AuthRequest req, AppDbContext db, AuthService auth, CancellationToken ct) =>
     {
+        if (string.IsNullOrWhiteSpace(req.Name) || string.IsNullOrWhiteSpace(req.Password))
+            throw new ArgumentException("Username and password are required.");
         var player = await db.Players.FirstOrDefaultAsync(
             p => p.Name == req.Name.Trim() && !p.Isbot,
             ct
@@ -191,6 +195,10 @@ app.MapPost(
 
         if (string.IsNullOrWhiteSpace(req.Name))
             throw new ArgumentException("Bot name is required.");
+
+        string trimmed = req.Name.Trim();
+        if (await db.Players.AnyAsync(p => p.Name == trimmed, ct))
+            return Results.Conflict(new { detail = $"Bot name '{trimmed}' is already taken." });
 
         string? dockerImageTag = string.IsNullOrWhiteSpace(req.DockerImageTag)
             ? null
@@ -309,8 +317,35 @@ app.MapGet(
 
 app.MapPost(
     "/api/matches",
-    async (CreateMatchRequest req, AppDbContext db, IMatchQueue queue, CancellationToken ct) =>
+    async (
+        CreateMatchRequest req,
+        HttpRequest http,
+        AuthService auth,
+        AppDbContext db,
+        IMatchQueue queue,
+        CancellationToken ct
+    ) =>
     {
+        string? bearer = http.Headers.Authorization.FirstOrDefault()?.Replace("Bearer ", "");
+
+        if (PlayerFactory.TryResolveUser(auth, bearer) is null)
+            throw new UnauthorizedAccessException("Login or guest session required.");
+
+        if (PlayerFactory.TryResolveUser(auth, bearer) is null)
+            throw new UnauthorizedAccessException("Login or guest session required.");
+
+        if (req.InitialSeconds <= 0 || req.IncrementSeconds < 0)
+            throw new ArgumentException("Invalid time control.");
+
+        if (req.WhitePlayerId == req.BlackPlayerId)
+            throw new ArgumentException("White and Black players must be different.");
+
+        int found = await db.Players.CountAsync(
+            p => p.Id == req.WhitePlayerId || p.Id == req.BlackPlayerId,
+            ct
+        );
+        if (found != 2)
+            throw new KeyNotFoundException("One or both players were not found.");
         if (req.InitialSeconds <= 0 || req.IncrementSeconds < 0)
             throw new ArgumentException("Invalid time control.");
 
@@ -600,8 +635,15 @@ app.MapPost(
 
 app.MapGet(
     "/api/matchmaking/{queueId:guid}",
-    (Guid queueId, MatchmakingService matchmaking) =>
+    (Guid queueId, HttpRequest http, AuthService auth, MatchmakingService matchmaking) =>
     {
+        string? bearer = http.Headers.Authorization.FirstOrDefault()?.Replace("Bearer ", "");
+        var caller =
+            PlayerFactory.TryResolveUser(auth, bearer)
+            ?? throw new UnauthorizedAccessException("Login required.");
+        if (matchmaking.TryGetOwner(queueId, out Guid ownerId) && ownerId != caller.PlayerId)
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+
         if (matchmaking.TryGetResult(queueId, out Guid? matchId))
             return Results.Ok(new { Status = "matched", MatchId = matchId });
         if (matchmaking.IsWaiting(queueId))
@@ -612,8 +654,14 @@ app.MapGet(
 
 app.MapPost(
     "/api/matchmaking/{queueId:guid}/cancel",
-    (Guid queueId, MatchmakingService matchmaking) =>
+    (Guid queueId, HttpRequest http, AuthService auth, MatchmakingService matchmaking) =>
     {
+        string? bearer = http.Headers.Authorization.FirstOrDefault()?.Replace("Bearer ", "");
+        var caller =
+            PlayerFactory.TryResolveUser(auth, bearer)
+            ?? throw new UnauthorizedAccessException("Login required.");
+        if (matchmaking.TryGetOwner(queueId, out Guid ownerId) && ownerId != caller.PlayerId)
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
         matchmaking.Cancel(queueId);
         return Results.Ok(new { Status = "cancelled" });
     }

@@ -249,9 +249,11 @@ public class ApiEndpointTests : IClassFixture<ChessArenaApiFactory>
         Assert.Equal("matched", secondBody.GetProperty("status").GetString());
         string matchId = secondBody.GetProperty("matchId").GetString()!;
 
-        var poll = await _client.GetFromJsonAsync<JsonElement>(
-            $"/api/matchmaking/{aliceQueueId}"
-        );
+        var pollReq = new HttpRequestMessage(HttpMethod.Get, $"/api/matchmaking/{aliceQueueId}");
+        pollReq.Headers.Authorization = new("Bearer", alice.Token);
+        var pollRes = await _client.SendAsync(pollReq);
+        pollRes.EnsureSuccessStatusCode();
+        var poll = await pollRes.Content.ReadFromJsonAsync<JsonElement>();
         Assert.Equal("matched", poll.GetProperty("status").GetString());
         Assert.Equal(matchId, poll.GetProperty("matchId").GetString());
 
@@ -277,10 +279,19 @@ public class ApiEndpointTests : IClassFixture<ChessArenaApiFactory>
         var body = await queueRes.Content.ReadFromJsonAsync<JsonElement>();
         string queueId = body.GetProperty("queueId").GetString()!;
 
-        var cancelRes = await _client.PostAsync($"/api/matchmaking/{queueId}/cancel", null);
+        var cancelReq = new HttpRequestMessage(
+            HttpMethod.Post,
+            $"/api/matchmaking/{queueId}/cancel"
+        );
+        cancelReq.Headers.Authorization = new("Bearer", carol.Token);
+        var cancelRes = await _client.SendAsync(cancelReq);
         Assert.Equal(HttpStatusCode.OK, cancelRes.StatusCode);
 
-        var poll = await _client.GetFromJsonAsync<JsonElement>($"/api/matchmaking/{queueId}");
+        var pollReq = new HttpRequestMessage(HttpMethod.Get, $"/api/matchmaking/{queueId}");
+        pollReq.Headers.Authorization = new("Bearer", carol.Token);
+        var pollRes = await _client.SendAsync(pollReq);
+        pollRes.EnsureSuccessStatusCode();
+        var poll = await pollRes.Content.ReadFromJsonAsync<JsonElement>();
         Assert.Equal("unknown", poll.GetProperty("status").GetString());
     }
 }

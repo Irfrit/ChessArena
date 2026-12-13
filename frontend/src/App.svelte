@@ -468,7 +468,7 @@
         mmPoll = setInterval(() => {
           void (async () => {
             try {
-              const poll = await pollMatchmaking(res.queueId!);
+              const poll = await pollMatchmaking(res.queueId!, auth!.token);
               if (poll.status === 'matched' && poll.matchId) {
                 const foundId = poll.matchId;
                 stopMatchmaking();
@@ -492,9 +492,9 @@
   async function handleCancelMatchmaking() {
     const queueId = mmQueueId;
     stopMatchmaking();
-    if (queueId) {
+    if (queueId && auth) {
       try {
-        await cancelMatchmaking(queueId);
+        await cancelMatchmaking(queueId, auth.token);
       } catch {
         /* best-effort */
       }
@@ -894,6 +894,11 @@
     const preset = TIME_PRESETS[presetIndex];
     try {
       await leaveActiveMatch();
+      const activeToken = session?.token;
+      if (!activeToken) {
+        errorMsg = 'Sign in or play as guest to start a match.';
+        return;
+      }
       const created = await startMatch({
         whitePlayer,
         blackPlayer,
@@ -901,6 +906,7 @@
         incrementSeconds: preset.inc,
         whiteDepth: wDepth,
         blackDepth: bDepth,
+        token: activeToken,
       });
 
       selectedCategory = created.category;
