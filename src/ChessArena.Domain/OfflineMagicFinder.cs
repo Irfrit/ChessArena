@@ -96,6 +96,89 @@ public static class OfflineMagicFinder
         return true;
     }
 
+    // ---- Offline generation (provenance for GeneratedSliderAttackTables) ----
+    // Not called at runtime: SliderAttacks consumes the precomputed tables.
+    // Kept here to show how the plain/fancy magics and tables were produced.
+
+    private readonly record struct MagicEntry(ulong Mask, ulong Magic, int Shift, int Offset);
+
+    private static ulong RandomSparse(Random rng)
+    {
+        static ulong NextU64(Random r) => ((ulong)(uint)r.Next() << 32) | (uint)r.Next();
+        return NextU64(rng) & NextU64(rng) & NextU64(rng);
+    }
+
+    private static bool TryMagic(
+        ulong Magic,
+        int shift,
+        ulong[] occupancies,
+        ulong[] attacks,
+        ulong[] used
+    )
+    {
+        Array.Fill(used, ulong.MaxValue);
+        for (int i = 0; i < occupancies.Length; i++)
+        {
+            int idx = (int)((occupancies[i] * Magic) >> shift);
+            if (used[idx] == ulong.MaxValue)
+                used[idx] = attacks[i];
+            else if (used[idx] != attacks[i])
+                return false;
+        }
+        return true;
+    }
+
+    private static void InitMagic(
+        MagicEntry[] entries,
+        Func<int, ulong> getMask,
+        Func<int, ulong, ulong> getLazy,
+        List<ulong> table,
+        Random rng,
+        int fixedStride
+    )
+    {
+        for (int sq = 0; sq < 64; sq++)
+        {
+            ulong mask = getMask(sq);
+            int popCount = BitOperations.PopCount(mask);
+            int count = 1 << popCount;
+            ulong[] occupancies = new ulong[count];
+            ulong[] attacks = new ulong[count];
+
+            ulong sub = 0;
+            for (int i = 0; i < count; i++)
+            {
+                occupancies[i] = sub;
+                attacks[i] = getLazy(sq, sub);
+                sub = (sub - mask) & mask;
+            }
+
+            int shift = 64 - popCount;
+            ulong[] used = new ulong[count];
+            ulong magic;
+
+            while (true)
+            {
+                magic = RandomSparse(rng);
+                if (TryMagic(magic, shift, occupancies, attacks, used))
+                    break;
+            }
+
+            int offset = table.Count;
+            entries[sq] = new MagicEntry(mask, magic, shift, offset);
+            table.AddRange(used);
+
+            if (fixedStride > 0)
+            {
+                if (count > fixedStride)
+                    throw new InvalidOperationException("Magic slice exceeds its fixed stride.");
+
+                for (int i = count; i < fixedStride; i++)
+                    table.Add(0UL);
+            }
+        }
+    }
+
     private static void Print(string name, ulong[] magics, int[] bits)
     {
         Console.WriteLine($"// {name} magics");

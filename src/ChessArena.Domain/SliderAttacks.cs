@@ -75,23 +75,6 @@ public static class SliderAttacks
             InitPext(BishopPext, GetBishopMask, Attacks.GetBishopAttacksLazy, ref offset);
         }
 
-        var table = new List<ulong>();
-        var rng = new Random(42);
-        InitMagic(RookMagic, GetRookMask, Attacks.GetRookAttacksLazy, table, rng, 4096);
-        InitMagic(BishopMagic, GetBishopMask, Attacks.GetBishopAttacksLazy, table, rng, 512);
-        MagicTable = table.ToArray();
-
-        var fancyTable = new List<ulong>();
-        InitMagic(RookFancyMagic, GetRookMask, Attacks.GetRookAttacksLazy, fancyTable, rng, 0);
-        InitMagic(
-            BishopFancyMagic,
-            GetBishopMask,
-            Attacks.GetBishopAttacksLazy,
-            fancyTable,
-            rng,
-            0
-        );
-        FancyMagicTable = fancyTable.ToArray();
     }
 
     public static ulong GetRookAttacksPext(int sq, ulong occupied)
@@ -126,35 +109,17 @@ public static class SliderAttacks
     // Both allow constructive collisions where two blocker subsets share the same attack bitboard.
     private readonly record struct MagicEntry(ulong Mask, ulong Magic, int Shift, int Offset);
 
-    private static readonly MagicEntry[] RookMagic = new MagicEntry[64];
-    private static readonly MagicEntry[] BishopMagic = new MagicEntry[64];
-    private static readonly ulong[] MagicTable;
+    private static readonly MagicEntry[] RookMagic = ToEntries(
+        GeneratedSliderAttackTables.RookMagic
+    );
+    private static readonly MagicEntry[] BishopMagic = ToEntries(
+        GeneratedSliderAttackTables.BishopMagic
+    );
+    private static readonly ulong[] MagicTable = GeneratedSliderAttackTables.MagicTable;
 
-    private static ulong RandomSparse(Random rng)
-    {
-        static ulong NextU64(Random r) => ((ulong)(uint)r.Next() << 32) | (uint)r.Next();
-        return NextU64(rng) & NextU64(rng) & NextU64(rng);
-    }
-
-    private static bool TryMagic(
-        ulong Magic,
-        int shift,
-        ulong[] occupancies,
-        ulong[] attacks,
-        ulong[] used
-    )
-    {
-        Array.Fill(used, ulong.MaxValue);
-        for (int i = 0; i < occupancies.Length; i++)
-        {
-            int idx = (int)((occupancies[i] * Magic) >> shift);
-            if (used[idx] == ulong.MaxValue)
-                used[idx] = attacks[i];
-            else if (used[idx] != attacks[i])
-                return false;
-        }
-        return true;
-    }
+    private static MagicEntry[] ToEntries(
+        (ulong Mask, ulong Magic, int Shift, int Offset)[] source
+    ) => source.Select(e => new MagicEntry(e.Mask, e.Magic, e.Shift, e.Offset)).ToArray();
 
     public static ulong GetRookAttacksMagic(int sq, ulong occupied)
     {
@@ -179,60 +144,13 @@ public static class SliderAttacks
     public static ulong GetQueenAttacksMagic(int sq, ulong occupied) =>
         GetBishopAttacksMagic(sq, occupied) | GetRookAttacksMagic(sq, occupied);
 
-    private static void InitMagic(
-        MagicEntry[] entries,
-        Func<int, ulong> getMask,
-        Func<int, ulong, ulong> getLazy,
-        List<ulong> table,
-        Random rng,
-        int fixedStride
-    )
-    {
-        for (int sq = 0; sq < 64; sq++)
-        {
-            ulong mask = getMask(sq);
-            int popCount = BitOperations.PopCount(mask);
-            int count = 1 << popCount;
-            ulong[] occupancies = new ulong[count];
-            ulong[] attacks = new ulong[count];
-
-            ulong sub = 0;
-            for (int i = 0; i < count; i++)
-            {
-                occupancies[i] = sub;
-                attacks[i] = getLazy(sq, sub);
-                sub = (sub - mask) & mask;
-            }
-
-            int shift = 64 - popCount;
-            ulong[] used = new ulong[count];
-            ulong magic;
-
-            while (true)
-            {
-                magic = RandomSparse(rng);
-                if (TryMagic(magic, shift, occupancies, attacks, used))
-                    break;
-            }
-
-            int offset = table.Count;
-            entries[sq] = new MagicEntry(mask, magic, shift, offset);
-            table.AddRange(used);
-
-            if (fixedStride > 0)
-            {
-                if (count > fixedStride)
-                    throw new InvalidOperationException("Magic slice exceeds its fixed stride.");
-
-                for (int i = count; i < fixedStride; i++)
-                    table.Add(0UL);
-            }
-        }
-    }
-
-    private static readonly MagicEntry[] RookFancyMagic = new MagicEntry[64];
-    private static readonly MagicEntry[] BishopFancyMagic = new MagicEntry[64];
-    private static readonly ulong[] FancyMagicTable;
+    private static readonly MagicEntry[] RookFancyMagic = ToEntries(
+        GeneratedSliderAttackTables.RookFancyMagic
+    );
+    private static readonly MagicEntry[] BishopFancyMagic = ToEntries(
+        GeneratedSliderAttackTables.BishopFancyMagic
+    );
+    private static readonly ulong[] FancyMagicTable = GeneratedSliderAttackTables.FancyMagicTable;
 
     public static int PlainMagicTableLength => MagicTable.Length;
     public static int FancyMagicTableLength => FancyMagicTable.Length;
