@@ -90,13 +90,13 @@ Measured with .NET 11 and BenchmarkDotNet 0.15.8 (`InProcessEmitToolchain`, `[Me
 
 The two machines below run different CPUs and OSes (Linux vs. Windows 11), so raw nanoseconds are not compared across machines. Each table compares lookup methods within the same CPU to isolate hardware `BMI2`/`PEXT` from microcoded `PEXT`.
 
-#### Machine A: hardware `BMI2`/`PEXT` (AMD Ryzen 7 5700X, Zen 3, Linux)
+#### Machine A: hardware `BMI2`/`PEXT` (AMD Ryzen 7 5700X, Zen 3, Linux, 15 iterations)
 
 | Piece  |     Lazy |         PEXT | Plain Magic | Fancy Magic | `PEXT` vs. Fancy Magic |
 | ------ | -------: | -----------: | ----------: | ----------: | --- |
-| Rook   | 5.189 ns | **1.003 ns** |    1.375 ns |    1.354 ns | **1.35x faster** |
-| Bishop | 4.621 ns | **1.017 ns** |    1.284 ns |    1.238 ns | **1.22x faster** |
-| Queen  | 9.661 ns | **1.509 ns** |    2.351 ns |    2.216 ns | **1.47x faster** |
+| Rook   | 5.225 ns | **1.120 ns** |    1.359 ns |    1.349 ns | **1.20x faster** |
+| Bishop | 4.734 ns | **0.958 ns** |    1.327 ns |    1.167 ns | **1.22x faster** |
+| Queen  | 9.446 ns | **1.676 ns** |    2.339 ns |    2.199 ns | **1.31x faster** |
 
 #### Machine B: microcoded `BMI2`/`PEXT` (AMD Ryzen 5 3600, Zen 2, Windows 11, 5-run median)
 
@@ -117,22 +117,22 @@ The two machines below run different CPUs and OSes (Linux vs. Windows 11), so ra
 | Plain Magic    |         294,912 | 2,359,296 | ~2.25 MiB |
 | Fancy Magic    |         107,648 |   861,184 | ~841 KiB  |
 
-#### AMD Ryzen 7 5700X (Zen 3)
+#### AMD Ryzen 7 5700X (Zen 3, 5 warmups + 15 iterations)
 
-| Method            |     Mean |     Error |    StdDev | Allocated |
-| ----------------- | -------: | --------: | --------: | --------: |
-| Rook_Lazy         | 5.189 ns | 0.1355 ns | 0.0074 ns |         - |
-| Rook_Pext         | 1.003 ns | 0.0784 ns | 0.0043 ns |         - |
-| Rook_Magic        | 1.375 ns | 0.0830 ns | 0.0046 ns |         - |
-| Rook_FancyMagic   | 1.354 ns | 0.0721 ns | 0.0039 ns |         - |
-| Bishop_Lazy       | 4.621 ns | 0.3947 ns | 0.0216 ns |         - |
-| Bishop_Pext       | 1.017 ns | 0.7892 ns | 0.0433 ns |         - |
-| Bishop_Magic      | 1.284 ns | 0.1559 ns | 0.0085 ns |         - |
-| Bishop_FancyMagic | 1.238 ns | 0.7902 ns | 0.0433 ns |         - |
-| Queen_Lazy        | 9.661 ns | 1.3504 ns | 0.0740 ns |         - |
-| Queen_Pext        | 1.509 ns | 0.3201 ns | 0.0175 ns |         - |
-| Queen_Magic       | 2.351 ns | 0.5375 ns | 0.0295 ns |         - |
-| Queen_FancyMagic  | 2.216 ns | 0.1721 ns | 0.0094 ns |         - |
+| Method            |      Mean |     Error |    StdDev | Allocated |
+| ----------------- | --------: | --------: | --------: | --------: |
+| Rook_Lazy         | 5.2250 ns | 0.0290 ns | 0.0271 ns |         - |
+| Rook_Pext         | 1.1196 ns | 0.0017 ns | 0.0014 ns |         - |
+| Rook_Magic        | 1.3591 ns | 0.0034 ns | 0.0028 ns |         - |
+| Rook_FancyMagic   | 1.3493 ns | 0.0026 ns | 0.0023 ns |         - |
+| Bishop_Lazy       | 4.7338 ns | 0.0216 ns | 0.0202 ns |         - |
+| Bishop_Pext       | 0.9577 ns | 0.0019 ns | 0.0018 ns |         - |
+| Bishop_Magic      | 1.3269 ns | 0.0029 ns | 0.0027 ns |         - |
+| Bishop_FancyMagic | 1.1670 ns | 0.0027 ns | 0.0024 ns |         - |
+| Queen_Lazy        | 9.4455 ns | 0.0329 ns | 0.0292 ns |         - |
+| Queen_Pext        | 1.6764 ns | 0.0043 ns | 0.0038 ns |         - |
+| Queen_Magic       | 2.3386 ns | 0.0080 ns | 0.0075 ns |         - |
+| Queen_FancyMagic  | 2.1988 ns | 0.0117 ns | 0.0103 ns |         - |
 
 #### AMD Ryzen 5 3600 (Zen 2, 5 runs)
 
