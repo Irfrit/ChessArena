@@ -186,7 +186,8 @@ Tuned with [BlazingFastDotnet](https://github.com/EgorBo/BlazingFastDotnet) and 
 ```bash
 # Builds Svelte frontend into wwwroot and publishes API to publish/chessarena-portable/
 ./publish-portable.sh
-ASPNETCORE_URLS=http://0.0.0.0:5125 ./publish/chessarena-portable/ChessArena.Api
+cd publish/chessarena-portable
+ASPNETCORE_URLS=http://0.0.0.0:5125 ./ChessArena.Api
 ```
 
 Open `http://localhost:5125` in your browser. Pass `--self-contained` to bundle the .NET runtime into the output folder.
