@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace ChessArena.Domain;
 
 // Precomputed non-sliding attack tables (Knight, King, Pawn) plus lazy ray casting
@@ -12,6 +14,10 @@ public static class Attacks
     public static readonly ulong[] Knight = new ulong[64];
     public static readonly ulong[] King = new ulong[64];
     public static readonly ulong[] Pawn = new ulong[128]; // [0..63] = White, [64..127] = Black
+    // Empty-board slider rays (512 B each, L1-resident) to pre-filter IsSquareAttacked before
+    // probing the 841 KiB PEXT/Magic tables.
+    public static readonly ulong[] RookPseudo = new ulong[64];
+    public static readonly ulong[] BishopPseudo = new ulong[64];
 
     private enum Dir
     {
@@ -65,9 +71,12 @@ public static class Attacks
                 | Shift(b, Dir.NW)
                 | Shift(b, Dir.SE)
                 | Shift(b, Dir.SW);
+            RookPseudo[sq] = GetRookAttacksLazy(sq, 0UL);
+            BishopPseudo[sq] = GetBishopAttacksLazy(sq, 0UL);
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static ulong GetPawnAttacks(Color color, int sq) => Pawn[(int)color * 64 + sq];
 
     // Walks a single ray until board edge or first blocker (blocker square is included in attacks).

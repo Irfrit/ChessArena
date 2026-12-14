@@ -52,9 +52,9 @@ LaunchCount=1  WarmupCount=5
 | Method                  | Mean           | Error        | StdDev       | Allocated |
 | ----------------------- | -------------: | -----------: | -----------: | --------: |
 | LegalMoveCount_Naive    |     2,580.3 ns |      8.87 ns |      7.86 ns |         - |
-| LegalMoveCount_Bitboard |       976.2 ns |      3.08 ns |      2.73 ns |         - |
+| LegalMoveCount_Bitboard |       902.2 ns |      7.53 ns |      6.29 ns |         - |
 | Perft3_Naive            | 5,988,563.3 ns | 15,323.43 ns | 13,583.82 ns |         - |
-| Perft3_Bitboard         | 2,208,419.5 ns |  6,229.91 ns |  5,202.26 ns |         - |
+| Perft3_Bitboard         | 2,104,966.4 ns | 10,736.80 ns |  9,517.90 ns |         - |
 
 ### 2. Sliding-piece attacks (`SliderBenchmarks` — hardware `BMI2`/`PEXT`)
 
@@ -97,12 +97,12 @@ LaunchCount=1  WarmupCount=5
 
 Each search calls `ResetTranspositionTable()` inside the benchmark body so every invocation searches from scratch instead of replaying a warm table (note: the 4 MiB `Array.Clear` is therefore included in the search timing).
 
-| Method                 | Baseline      | Pass 2 (DeepSeek V4.1 Flash) | Pass 3 (Gemini 4 Neon) | Total Gain        | Allocated |
-| ---------------------- | ------------: | ---------------------------: | ---------------------: | ----------------: | --------: |
-| Evaluate_Kiwipete      |     22.45 ns  |                    19.41 ns  |              18.96 ns  | -15.5% (1.18x)    |         - |
-| Evaluate_Middlegame    |     22.18 ns  |                    19.45 ns  |              18.72 ns  | -15.6% (1.18x)    |         - |
-| Search_Depth4_Kiwipete |  6,498,987 ns |                 5,414,526 ns |           3,560,320 ns | -45.2% (1.83x)    |         - |
-| Search_Depth5_StartPos |  1,373,201 ns |                 1,128,527 ns |             887,108 ns | -35.4% (1.55x)    |         - |
+| Method                 | Baseline      | Pass 2 (DeepSeek V4.1 Flash) | Pass 3 (Gemini 4 Neon) | Pass 4 (Gemini 4 Neon) | Total Gain        | Allocated |
+| ---------------------- | ------------: | ---------------------------: | ---------------------: | ---------------------: | ----------------: | --------: |
+| Evaluate_Kiwipete      |     22.45 ns  |                    19.41 ns  |              18.96 ns  |              19.55 ns  | -12.9% (1.15x)    |         - |
+| Evaluate_Middlegame    |     22.18 ns  |                    19.45 ns  |              18.72 ns  |              19.51 ns  | -12.0% (1.14x)    |         - |
+| Search_Depth4_Kiwipete |  6,498,987 ns |                 5,414,526 ns |           3,560,320 ns |           3,073,678 ns | -52.7% (2.11x)    |         - |
+| Search_Depth5_StartPos |  1,373,201 ns |                 1,128,527 ns |             887,108 ns |             673,346 ns | -51.0% (2.04x)    |         - |
 
 `Evaluator.Evaluate` is the public O(pieces) reference using a single flat `int[12 * 64]` signed table; the engine itself reads an O(1) running score (`WhiteScore` seeded once, `MoveDelta` per make/unmake) and quiescence uses a dedicated capture/promotion-only move generator (`GeneratePseudoLegalCaptures`), skipping quiet moves and castling attack checks at leaf nodes.
 

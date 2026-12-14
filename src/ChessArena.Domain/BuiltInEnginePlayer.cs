@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 
 namespace ChessArena.Domain;
 
@@ -124,8 +125,9 @@ public sealed class BuiltInEnginePlayer : IMoveProvider
         if ((++_nodes & 2047) == 0 && CheckTimeUp())
             return 0;
 
-        // Draw detection inside search (not at root ply 0, where we still need to return a move)
-        if (ply > 0)
+        // Draw detection inside search (not at root ply 0, where we still need to return a move).
+        // A position cannot repeat in fewer than 4 halfmoves.
+        if (ply > 0 && board.HalfmoveClock >= 4)
         {
             if (board.HalfmoveClock >= 100 || IsRepetition(board))
                 return 0;
@@ -137,8 +139,10 @@ public sealed class BuiltInEnginePlayer : IMoveProvider
         int alphaOrig = alpha;
         Move ttMove = default;
 
-        // Probe Transposition Table
-        ref TtEntry entry = ref _tt[board.Hash & _ttMask];
+        // Probe Transposition Table using an integer index so no GC-tracked byref stays live
+        // across the recursive Negamax calls.
+        int ttIndex = (int)(board.Hash & _ttMask);
+        TtEntry entry = _tt[ttIndex];
         if (entry.Hash == board.Hash && entry.Flag != TtFlag.None)
         {
             ttMove = entry.BestMove;
@@ -156,19 +160,34 @@ public sealed class BuiltInEnginePlayer : IMoveProvider
 
         Span<Move> moves = stackalloc Move[256];
         int count = MoveGenerator.GeneratePseudoLegalMoves(board, moves);
-        // Size the score buffer to the actual move count (~35 typical, 256 worst case)
-        // instead of always reserving 1 KiB of stack per ply.
-        Span<int> scores = stackalloc int[count];
+        // Partition positive-scored moves (TT move, captures, promotions) into [0..scoredCount)
+        // so PickNextMove only sorts those ~4-6 moves and skips O(n^2) scans over quiet moves.
+        // Fixed stackalloc avoids dynamic localloc / frame-pointer overhead in RyuJIT.
+        Span<int> scores = stackalloc int[128];
+        int scoredCount = 0;
+        byte[] mailbox = board.Mailbox;
+        int[] values = Evaluator.PieceValuesByIndex;
+        ushort ttRaw = ttMove.Raw;
 
         for (int i = 0; i < count; i++)
-            scores[i] = ScoreMove(board, moves[i], ttMove);
+        {
+            Move m = moves[i];
+            int s = ScoreMove(mailbox, values, m, ttRaw);
+            if (s > 0)
+            {
+                if (i != scoredCount)
+                    (moves[scoredCount], moves[i]) = (moves[i], moves[scoredCount]);
+                scores[scoredCount++] = s;
+            }
+        }
 
         int bestScore = -Infinity;
         int legalMoves = 0;
 
         for (int i = 0; i < count; i++)
         {
-            PickNextMove(moves, scores, i, count);
+            if (i < scoredCount)
+                PickNextMove(moves, scores, i, scoredCount);
             Move move = moves[i];
             int evalBefore = _eval;
             int evalDelta = Evaluator.MoveDelta(board, move);
@@ -211,7 +230,7 @@ public sealed class BuiltInEnginePlayer : IMoveProvider
             : bestScore >= beta ? TtFlag.LowerBound
             : TtFlag.Exact;
 
-        entry = new TtEntry
+        _tt[ttIndex] = new TtEntry
         {
             Hash = board.Hash,
             BestMove = bestMove,
@@ -241,12 +260,18 @@ public sealed class BuiltInEnginePlayer : IMoveProvider
             return alpha;
 
         Span<int> scores = stackalloc int[128];
-        for (int i = 0; i < captureCount; i++)
-            scores[i] = ScoreMove(board, moves[i], default);
+        if (captureCount > 1)
+        {
+            byte[] mailbox = board.Mailbox;
+            int[] values = Evaluator.PieceValuesByIndex;
+            for (int i = 0; i < captureCount; i++)
+                scores[i] = ScoreCapture(mailbox, values, moves[i]);
+        }
 
         for (int i = 0; i < captureCount; i++)
         {
-            PickNextMove(moves, scores, i, captureCount);
+            if (captureCount > 1)
+                PickNextMove(moves, scores, i, captureCount);
             Move move = moves[i];
             int evalBefore = _eval;
             int evalDelta = Evaluator.MoveDelta(board, move);
@@ -273,30 +298,30 @@ public sealed class BuiltInEnginePlayer : IMoveProvider
     }
 
     // MVV-LVA move ordering: TT move first, then high-value victims captured by low-value attackers.
-    private static int ScoreMove(Board board, Move move, Move ttMove)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int ScoreMove(byte[] mailbox, int[] values, Move move, ushort ttRaw)
     {
-        if (move.Raw == ttMove.Raw && ttMove.Raw != 0)
+        if (move.Raw == ttRaw && ttRaw != 0)
             return 1_000_000;
 
+        // Bits 14 (capture) and 15 (promotion): single mask fast-rejects ~85% quiet moves.
+        if ((move.Raw & 0xC000) == 0)
+            return 0;
+
+        return ScoreCapture(mailbox, values, move);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int ScoreCapture(byte[] mailbox, int[] values, Move move)
+    {
         if (move.IsCapture)
         {
-            byte[] mailbox = board.Mailbox;
-            int[] values = Evaluator.PieceValues;
-
-            // Piece indices are 0..11; subtract 6 for Black instead of a modulo per move.
             byte victimPiece =
                 move.Flags == MoveFlags.EnPassant ? (byte)PieceType.Pawn : mailbox[move.To];
-            byte attackerPiece = mailbox[move.From];
-            int victim = victimPiece >= 6 ? victimPiece - 6 : victimPiece;
-            int attacker = attackerPiece >= 6 ? attackerPiece - 6 : attackerPiece;
-
-            return 100_000 + values[victim] * 10 - values[attacker];
+            return 100_000 + values[victimPiece] * 10 - values[mailbox[move.From]];
         }
 
-        if (move.IsPromotion)
-            return 90_000;
-
-        return 0;
+        return 90_000;
     }
 
     // Incremental selection sort: only finds the best move for the current slot (skips sorting pruned moves).
@@ -320,13 +345,16 @@ public sealed class BuiltInEnginePlayer : IMoveProvider
         }
     }
 
-    // Scans backwards at most HalfmoveClock plies in steps of -2 (same side to move).
+    // Scans backwards at most HalfmoveClock plies in steps of -2 (same side to move),
+    // starting 4 plies back (a 2-ply repetition is impossible).
     private bool IsRepetition(Board board)
     {
+        ulong hash = board.Hash;
+        ulong[] stack = _hashStack;
         int minIdx = Math.Max(0, _historyCount - 1 - board.HalfmoveClock);
-        for (int i = _historyCount - 3; i >= minIdx; i -= 2)
+        for (int i = _historyCount - 5; i >= minIdx; i -= 2)
         {
-            if (_hashStack[i] == board.Hash)
+            if (stack[i] == hash)
                 return true;
         }
         return false;

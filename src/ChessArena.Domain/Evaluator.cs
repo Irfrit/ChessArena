@@ -1,10 +1,18 @@
 namespace ChessArena.Domain;
 
 using System.Numerics;
+using System.Runtime.CompilerServices;
 
 public static class Evaluator
 {
     public static readonly int[] PieceValues = [100, 320, 330, 500, 900, 20000]; // P, N, B, R, Q, K
+
+    // Same values duplicated for raw mailbox indices 0..11 so ScoreMove avoids >= 6 branching.
+    internal static readonly int[] PieceValuesByIndex =
+    [
+        100, 320, 330, 500, 900, 20000,
+        100, 320, 330, 500, 900, 20000,
+    ];
 
     // Visual orientation: row 0 = Rank 8 (White promo / Black home), row 7 = Rank 1 (White home / Black promo).
     // White indexes [sq ^ 56], Black indexes [sq].
@@ -435,6 +443,7 @@ public static class Evaluator
     }
 
     // White-positive material + PST value of a mailbox piece index (0..11) on a square.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static int SignedValue(byte pieceIndex, int sq) =>
         SignedValues[pieceIndex * 64 + sq];
 
@@ -469,44 +478,50 @@ public static class Evaluator
 
     // White-positive material+PST change of playing `move` on `board` (call before MakeMove).
     // Mirrors Board.MakeMove's piece changes without making move generation pay for evaluation.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static int MoveDelta(Board board, Move move)
     {
         byte[] mailbox = board.Mailbox;
-        byte movingIdx = mailbox[move.From];
+        int[] values = SignedValues;
+        int from = move.From;
+        int to = move.To;
+        byte movingIdx = mailbox[from];
+        int movingOffset = movingIdx * 64;
         MoveFlags flags = move.Flags;
+
+        if (flags == MoveFlags.Quiet)
+            return values[movingOffset + to] - values[movingOffset + from];
+
+        if (flags == MoveFlags.Capture)
+            return values[movingOffset + to]
+                - values[movingOffset + from]
+                - values[mailbox[to] * 64 + to];
 
         if (move.IsPromotion)
         {
             int placedIdx = (movingIdx >= 6 ? 6 : 0) + (((int)flags & 3) + 1);
-            int delta =
-                SignedValue((byte)placedIdx, move.To) - SignedValue(movingIdx, move.From);
+            int delta = values[placedIdx * 64 + to] - values[movingOffset + from];
             if (move.IsCapture)
-                delta -= SignedValue(mailbox[move.To], move.To);
+                delta -= values[mailbox[to] * 64 + to];
             return delta;
         }
 
-        int eval = SignedValue(movingIdx, move.To) - SignedValue(movingIdx, move.From);
+        int eval = values[movingOffset + to] - values[movingOffset + from];
 
         if (flags == MoveFlags.EnPassant)
         {
-            int capturedSq = movingIdx >= 6 ? move.To + 8 : move.To - 8;
-            eval -= SignedValue(mailbox[capturedSq], capturedSq);
-        }
-        else if (mailbox[move.To] != Board.Empty)
-        {
-            eval -= SignedValue(mailbox[move.To], move.To);
+            int capturedSq = movingIdx >= 6 ? to + 8 : to - 8;
+            eval -= values[mailbox[capturedSq] * 64 + capturedSq];
         }
         else if (flags == MoveFlags.KingCastle || flags == MoveFlags.QueenCastle)
         {
-            bool white = movingIdx < 6;
-            byte rookIdx = (byte)((white ? 0 : 6) + (int)PieceType.Rook);
-            int rookFrom = flags == MoveFlags.KingCastle
-                ? (white ? (int)Square.H1 : (int)Square.H8)
-                : (white ? (int)Square.A1 : (int)Square.A8);
-            int rookTo = flags == MoveFlags.KingCastle
-                ? (white ? (int)Square.F1 : (int)Square.F8)
-                : (white ? (int)Square.D1 : (int)Square.D8);
-            eval += SignedValue(rookIdx, rookTo) - SignedValue(rookIdx, rookFrom);
+            int white = movingIdx < 6 ? 0 : 1;
+            int rookOffset = (white * 6 + (int)PieceType.Rook) * 64;
+            int rookFrom =
+                (flags == MoveFlags.KingCastle ? (int)Square.H1 : (int)Square.A1) + white * 56;
+            int rookTo =
+                (flags == MoveFlags.KingCastle ? (int)Square.F1 : (int)Square.D1) + white * 56;
+            eval += values[rookOffset + rookTo] - values[rookOffset + rookFrom];
         }
 
         return eval;

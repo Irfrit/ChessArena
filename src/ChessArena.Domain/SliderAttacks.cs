@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics.X86;
 using System.Text;
 
@@ -77,33 +78,43 @@ public static class SliderAttacks
 
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static ulong GetRookAttacksPext(int sq, ulong occupied)
     {
-        var e = RookPext[sq];
+        ref readonly PextEntry e = ref RookPext[sq];
         return PextTable[e.Offset + (int)Bmi2.X64.ParallelBitExtract(occupied, e.Mask)];
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static ulong GetBishopAttacksPext(int sq, ulong occupied)
     {
-        var e = BishopPext[sq];
+        ref readonly PextEntry e = ref BishopPext[sq];
         return PextTable[e.Offset + (int)Bmi2.X64.ParallelBitExtract(occupied, e.Mask)];
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static ulong GetQueenAttacksPext(int sq, ulong occupied) =>
         GetRookAttacksPext(sq, occupied) | GetBishopAttacksPext(sq, occupied);
 
-    // Runtime dispatch: hardware PEXT when BMI2 is supported, compact Fancy Magic fallback otherwise.
+    // Runtime dispatch: Bmi2.X64.IsSupported is a RyuJIT constant so the dead branch folds away.
     // Note: AMD Zen 1/2 implement PEXT in slow microcode (~18 cycles) despite reporting BMI2 support.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static ulong GetRookAttacks(int sq, ulong occupied) =>
-        PextSupported ? GetRookAttacksPext(sq, occupied) : GetRookAttacksFancyMagic(sq, occupied);
+        Bmi2.X64.IsSupported
+            ? GetRookAttacksPext(sq, occupied)
+            : GetRookAttacksFancyMagic(sq, occupied);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static ulong GetBishopAttacks(int sq, ulong occupied) =>
-        PextSupported
+        Bmi2.X64.IsSupported
             ? GetBishopAttacksPext(sq, occupied)
             : GetBishopAttacksFancyMagic(sq, occupied);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static ulong GetQueenAttacks(int sq, ulong occupied) =>
-        PextSupported ? GetQueenAttacksPext(sq, occupied) : GetQueenAttacksFancyMagic(sq, occupied);
+        Bmi2.X64.IsSupported
+            ? GetQueenAttacksPext(sq, occupied)
+            : GetQueenAttacksFancyMagic(sq, occupied);
 
     // Plain Magic (fixed stride 4096/512) & Fancy Magic (compact variable-stride offsets).
     // Both allow constructive collisions where two blocker subsets share the same attack bitboard.
@@ -121,9 +132,10 @@ public static class SliderAttacks
         (ulong Mask, ulong Magic, int Shift, int Offset)[] source
     ) => source.Select(e => new MagicEntry(e.Mask, e.Magic, e.Shift, e.Offset)).ToArray();
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static ulong GetRookAttacksMagic(int sq, ulong occupied)
     {
-        var e = RookMagic[sq];
+        ref readonly MagicEntry e = ref RookMagic[sq];
         ulong mask = e.Mask & occupied;
         ulong hash = mask * e.Magic;
         int idx = (int)(hash >> e.Shift);
@@ -131,9 +143,10 @@ public static class SliderAttacks
         return MagicTable[e.Offset + idx];
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static ulong GetBishopAttacksMagic(int sq, ulong occupied)
     {
-        var e = BishopMagic[sq];
+        ref readonly MagicEntry e = ref BishopMagic[sq];
         ulong mask = e.Mask & occupied;
         ulong hash = mask * e.Magic;
         int idx = (int)(hash >> e.Shift);
@@ -141,6 +154,7 @@ public static class SliderAttacks
         return MagicTable[e.Offset + idx];
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static ulong GetQueenAttacksMagic(int sq, ulong occupied) =>
         GetBishopAttacksMagic(sq, occupied) | GetRookAttacksMagic(sq, occupied);
 
@@ -156,9 +170,10 @@ public static class SliderAttacks
     public static int FancyMagicTableLength => FancyMagicTable.Length;
     public static int PextTableLength => PextTable.Length;
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static ulong GetRookAttacksFancyMagic(int sq, ulong occupied)
     {
-        var e = RookFancyMagic[sq];
+        ref readonly MagicEntry e = ref RookFancyMagic[sq];
         ulong mask = e.Mask & occupied;
         ulong hash = mask * e.Magic;
         int idx = (int)(hash >> e.Shift);
@@ -166,9 +181,10 @@ public static class SliderAttacks
         return FancyMagicTable[e.Offset + idx];
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static ulong GetBishopAttacksFancyMagic(int sq, ulong occupied)
     {
-        var e = BishopFancyMagic[sq];
+        ref readonly MagicEntry e = ref BishopFancyMagic[sq];
         ulong mask = e.Mask & occupied;
         ulong hash = mask * e.Magic;
         int idx = (int)(hash >> e.Shift);
@@ -176,6 +192,7 @@ public static class SliderAttacks
         return FancyMagicTable[e.Offset + idx];
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static ulong GetQueenAttacksFancyMagic(int sq, ulong occupied) =>
         GetBishopAttacksFancyMagic(sq, occupied) | GetRookAttacksFancyMagic(sq, occupied);
 

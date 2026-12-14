@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Numerics;
+using System.Runtime.InteropServices;
 using ChessArena.Application;
 using ChessArena.Domain;
 using ChessArena.Infrastructure;
@@ -38,11 +39,12 @@ public sealed class ActiveMatch(
         {
             string from = UciProtocol.SquareToAlgebraic(legal[i].From);
             string to = UciProtocol.SquareToAlgebraic(legal[i].To);
-            if (!dests.TryGetValue(from, out var list))
-            {
-                list = [];
-                dests[from] = list;
-            }
+            ref List<string>? list = ref CollectionsMarshal.GetValueRefOrAddDefault(
+                dests,
+                from,
+                out _
+            );
+            list ??= [];
             if (!list.Contains(to))
                 list.Add(to);
         }

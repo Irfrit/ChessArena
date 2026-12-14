@@ -151,6 +151,8 @@ public class BoardTests
         for (int i = 0; i < capCount; i++)
             actual.Add(captures[i].Raw);
 
+        expected.Sort();
+        actual.Sort();
         Assert.Equal(expected, actual);
     }
 }

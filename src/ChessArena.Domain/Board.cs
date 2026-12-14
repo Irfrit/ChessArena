@@ -1,5 +1,4 @@
 using System.Numerics;
-using System.Text;
 
 namespace ChessArena.Domain;
 
@@ -159,7 +158,7 @@ public sealed class Board
         int themInt = (int)them;
 
         byte movingIdx = mb[from];
-        PieceType movingType = (PieceType)(movingIdx >= 6 ? movingIdx - 6 : movingIdx);
+        int usPawnIdx = usInt * 6;
         byte capturedIdx = mb[to];
         ulong hash = Hash;
 
@@ -168,7 +167,33 @@ public sealed class Board
         ulong fromBit = 1UL << from;
         ulong toBit = 1UL << to;
 
-        if (!move.IsPromotion)
+        if (flags == MoveFlags.Quiet)
+        {
+            ulong fromTo = fromBit | toBit;
+            bb[movingIdx] ^= fromTo;
+            occ[usInt] ^= fromTo;
+            occ[2] ^= fromTo;
+            mb[from] = Empty;
+            mb[to] = movingIdx;
+            hash ^= pieceKeys[movingIdx * 64 + from] ^ pieceKeys[movingIdx * 64 + to];
+        }
+        else if (flags == MoveFlags.Capture)
+        {
+            ulong toMask = ~toBit;
+            bb[capturedIdx] &= toMask;
+            occ[themInt] &= toMask;
+            occ[2] &= toMask;
+            hash ^= pieceKeys[capturedIdx * 64 + to];
+
+            ulong fromTo = fromBit | toBit;
+            bb[movingIdx] ^= fromTo;
+            occ[usInt] ^= fromTo;
+            occ[2] ^= fromTo;
+            mb[from] = Empty;
+            mb[to] = movingIdx;
+            hash ^= pieceKeys[movingIdx * 64 + from] ^ pieceKeys[movingIdx * 64 + to];
+        }
+        else if (!move.IsPromotion)
         {
             if (flags == MoveFlags.EnPassant)
             {
@@ -180,14 +205,6 @@ public sealed class Board
                 occ[2] &= epMask;
                 mb[epCapSq] = Empty;
                 hash ^= pieceKeys[epIdx * 64 + epCapSq];
-            }
-            else if (capturedIdx != Empty)
-            {
-                ulong toMask = ~toBit;
-                bb[capturedIdx] &= toMask;
-                occ[themInt] &= toMask;
-                occ[2] &= toMask;
-                hash ^= pieceKeys[capturedIdx * 64 + to];
             }
 
             // 3 XORs clear 'from' and set 'to' in one step (to is guaranteed clear in occ[2]).
@@ -201,7 +218,7 @@ public sealed class Board
 
             if (flags == MoveFlags.KingCastle)
             {
-                int rookIdx = usInt * 6 + (int)PieceType.Rook;
+                int rookIdx = usPawnIdx + (int)PieceType.Rook;
                 int rFrom = (int)Square.H1 + usInt * 56;
                 int rTo = (int)Square.F1 + usInt * 56;
                 ulong rookFromTo = (1UL << rFrom) | (1UL << rTo);
@@ -214,7 +231,7 @@ public sealed class Board
             }
             else if (flags == MoveFlags.QueenCastle)
             {
-                int rookIdx = usInt * 6 + (int)PieceType.Rook;
+                int rookIdx = usPawnIdx + (int)PieceType.Rook;
                 int rFrom = (int)Square.A1 + usInt * 56;
                 int rTo = (int)Square.D1 + usInt * 56;
                 ulong rookFromTo = (1UL << rFrom) | (1UL << rTo);
@@ -244,7 +261,7 @@ public sealed class Board
                 hash ^= pieceKeys[capturedIdx * 64 + to];
             }
 
-            int placedIdx = usInt * 6 + (((int)flags & 3) + 1);
+            int placedIdx = usPawnIdx + (((int)flags & 3) + 1);
             bb[placedIdx] |= toBit;
             occ[usInt] |= toBit;
             occ[2] |= toBit;
@@ -253,11 +270,14 @@ public sealed class Board
         }
 
         CastlingRights oldCastling = Castling;
-        CastlingRights newCastling = oldCastling & CastlingMask[from] & CastlingMask[to];
-        if (newCastling != oldCastling)
+        if (oldCastling != CastlingRights.None)
         {
-            hash ^= Zobrist.CastlingKeys[(int)oldCastling] ^ Zobrist.CastlingKeys[(int)newCastling];
-            Castling = newCastling;
+            CastlingRights newCastling = oldCastling & CastlingMask[from] & CastlingMask[to];
+            if (newCastling != oldCastling)
+            {
+                hash ^= Zobrist.CastlingKeys[(int)oldCastling] ^ Zobrist.CastlingKeys[(int)newCastling];
+                Castling = newCastling;
+            }
         }
 
         int oldEp = EnPassantSquare;
@@ -271,12 +291,12 @@ public sealed class Board
 
         Hash = hash ^ Zobrist.SideKey;
 
-        HalfmoveClock = (movingType == PieceType.Pawn || move.IsCapture) ? 0 : HalfmoveClock + 1;
+        HalfmoveClock = (movingIdx == usPawnIdx || move.IsCapture) ? 0 : HalfmoveClock + 1;
         if (us == Color.Black)
             FullmoveNumber++;
         SideToMove = them;
 
-        int kingSq = BitOperations.TrailingZeroCount(bb[usInt * 6 + (int)PieceType.King]);
+        int kingSq = BitOperations.TrailingZeroCount(bb[usPawnIdx + (int)PieceType.King]);
 
         if (MoveGenerator.IsSquareAttacked(this, kingSq, them))
         {
@@ -312,7 +332,32 @@ public sealed class Board
         ulong fromBit = 1UL << from;
         ulong toBit = 1UL << to;
 
-        if (!move.IsPromotion)
+        if (flags == MoveFlags.Quiet)
+        {
+            byte movingIdx = mb[to];
+            ulong fromTo = fromBit | toBit;
+            bb[movingIdx] ^= fromTo;
+            occ[usInt] ^= fromTo;
+            occ[2] ^= fromTo;
+            mb[to] = Empty;
+            mb[from] = movingIdx;
+        }
+        else if (flags == MoveFlags.Capture)
+        {
+            byte movingIdx = mb[to];
+            ulong fromTo = fromBit | toBit;
+            bb[movingIdx] ^= fromTo;
+            occ[usInt] ^= fromTo;
+            occ[2] ^= fromTo;
+            mb[from] = movingIdx;
+
+            byte cap = undo.CapturedPieces;
+            bb[cap] |= toBit;
+            occ[themInt] |= toBit;
+            occ[2] |= toBit;
+            mb[to] = cap;
+        }
+        else if (!move.IsPromotion)
         {
             byte movingIdx = mb[to];
             ulong fromTo = fromBit | toBit;
@@ -331,14 +376,6 @@ public sealed class Board
                 occ[themInt] |= epBit;
                 occ[2] |= epBit;
                 mb[epCapSq] = (byte)pawnIdx;
-            }
-            else if (undo.CapturedPieces != Empty)
-            {
-                byte cap = undo.CapturedPieces;
-                bb[cap] |= toBit;
-                occ[themInt] |= toBit;
-                occ[2] |= toBit;
-                mb[to] = cap;
             }
             else if (flags == MoveFlags.KingCastle)
             {
@@ -395,14 +432,16 @@ public sealed class Board
 
     public string ToFen()
     {
-        var sb = new StringBuilder(80);
+        Span<char> buf = stackalloc char[128];
+        int pos = 0;
+        byte[] mb = Mailbox;
+
         for (int rank = 7; rank >= 0; rank--)
         {
             int empty = 0;
             for (int file = 0; file < 8; file++)
             {
-                int sq = rank * 8 + file;
-                byte idx = Mailbox[sq];
+                byte idx = mb[rank * 8 + file];
                 if (idx == Empty)
                 {
                     empty++;
@@ -411,50 +450,56 @@ public sealed class Board
                 {
                     if (empty > 0)
                     {
-                        sb.Append(empty);
+                        buf[pos++] = (char)('0' + empty);
                         empty = 0;
                     }
-                    char pieceChar = (char)("PNBRQKpnbrqk"[(int)idx]);
-                    sb.Append(pieceChar);
+                    buf[pos++] = "PNBRQKpnbrqk"[idx];
                 }
             }
             if (empty > 0)
-            {
-                sb.Append(empty);
-            }
+                buf[pos++] = (char)('0' + empty);
             if (rank > 0)
-            {
-                sb.Append('/');
-            }
+                buf[pos++] = '/';
         }
 
-        sb.Append(SideToMove == Color.White ? " w " : " b ");
+        buf[pos++] = ' ';
+        buf[pos++] = SideToMove == Color.White ? 'w' : 'b';
+        buf[pos++] = ' ';
 
         if (Castling == CastlingRights.None)
         {
-            sb.Append('-');
+            buf[pos++] = '-';
         }
         else
         {
             if ((Castling & CastlingRights.WhiteKing) != 0)
-                sb.Append('K');
+                buf[pos++] = 'K';
             if ((Castling & CastlingRights.WhiteQueen) != 0)
-                sb.Append('Q');
+                buf[pos++] = 'Q';
             if ((Castling & CastlingRights.BlackKing) != 0)
-                sb.Append('k');
+                buf[pos++] = 'k';
             if ((Castling & CastlingRights.BlackQueen) != 0)
-                sb.Append('q');
+                buf[pos++] = 'q';
         }
 
-        sb.Append(' ');
-        sb.Append(
-            EnPassantSquare == -1
-                ? "-"
-                : $"{(char)('a' + (EnPassantSquare % 8))}{(char)('1' + (EnPassantSquare / 8))}"
-        );
+        buf[pos++] = ' ';
+        if (EnPassantSquare == -1)
+        {
+            buf[pos++] = '-';
+        }
+        else
+        {
+            buf[pos++] = (char)('a' + (EnPassantSquare & 7));
+            buf[pos++] = (char)('1' + (EnPassantSquare >> 3));
+        }
 
-        sb.Append($" {HalfmoveClock} {FullmoveNumber}");
+        buf[pos++] = ' ';
+        HalfmoveClock.TryFormat(buf[pos..], out int written);
+        pos += written;
+        buf[pos++] = ' ';
+        FullmoveNumber.TryFormat(buf[pos..], out written);
+        pos += written;
 
-        return sb.ToString();
+        return new string(buf[..pos]);
     }
 }
