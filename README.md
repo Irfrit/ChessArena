@@ -52,7 +52,7 @@ flowchart LR
 | EF Core persistence | `AppDbContext` Fluent API (composite unique indexes, explicit FKs), PostgreSQL (`Npgsql`) and SQLite, atomic Elo transactions (`OrderBy(r => r.PlayerId)` deadlock avoidance), atomic `ExecuteUpdateAsync` invite join |
 | Error handling and validation | `GlobalExceptionHandler` (`IExceptionHandler`) mapping domain, auth, and not-found errors to RFC 7807 `ProblemDetails` JSON, `409 Conflict` duplicate checks, and `401`/`403` auth and ticket-ownership checks |
 | Logging | `Serilog.AspNetCore` structured application and exception logging, with ASP.NET request logging raised to `Warning` |
-| Automated behaviour tests | 177/179 xUnit tests (`Perft`, Zobrist, SAN, EF Core, SignalR Hub, HTTP API) and 16/16 Vitest frontend tests |
+| Automated behaviour tests | 179/179 xUnit tests (`Perft`, Zobrist, SAN, EF Core, SignalR Hub, HTTP API) and 16/16 Vitest frontend tests |
 | Benchmarks | `BenchmarkDotNet` (`[MemoryDiagnoser]`, `0 B` allocated) and a multi-threaded contention harness |
 
 ### External NuGet packages
@@ -185,7 +185,7 @@ See [BlazingFastDotnet Optimization Passes](#blazingfastdotnet-optimization-pass
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `Evaluate` — Kiwipete | 22.45 ns | 19.41 ns | 18.96 ns | 19.55 ns | **19.55 ns** | 19.55 ns (unchanged) | **-12.9% (1.15x)** | 0 B |
 | `Evaluate` — dense middlegame | 22.18 ns | 19.45 ns | 18.72 ns | 19.51 ns | **19.51 ns** | 19.51 ns (unchanged) | **-12.0% (1.14x)** | 0 B |
-| Search depth 4 — Kiwipete | 6.499 ms | 5.414 ms (-16.7%) | 3.560 ms (-45.2%) | 3.074 ms (-52.7%) | 2.892 ms | **2.825 ms +/- 0.007 ms** | **-56.5% (2.30x)** | 0 B |
+| Search depth 4 — Kiwipete | 6.499 ms | 5.414 ms (-16.7%) | 3.560 ms (-45.2%) | 3.074 ms (-52.7%) | 2.892 ms | **2.825 ms +/- 0.007 ms** *(neutral vs P5 rerun)* | **-56.5% (2.30x)** | 0 B |
 | Search depth 5 — Startpos | 1.373 ms | 1.129 ms (-17.8%) | 0.887 ms (-35.4%) | 0.673 ms (-51.0%) | 0.647 ms | **0.518 ms +/- 0.001 ms** | **-62.3% (2.65x)** | 0 B |
 | Search depth 4 — Middlegame | — | — | — | 1.695 ms | 1.541 ms | **1.404 ms +/- 0.004 ms** | **-17.1% (1.21x vs P4 baseline)** | 0 B |
 | Search depth 5 — Endgame | — | — | — | 285.0 us | 253.9 us | **237.4 us +/- 0.7 us** | **-16.7% (1.20x vs P4 baseline)** | 0 B |

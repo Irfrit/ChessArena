@@ -88,6 +88,7 @@ public sealed class BuiltInEnginePlayer : IMoveProvider
         _aborted = false;
         _ct = ct;
         _eval = Evaluator.WhiteScore(board);
+        Array.Clear(_killers); // ply-indexed hints are search-local; don't leak across game turns
         _deadlineTicks = timeLimit is TimeSpan limit
             ? Stopwatch.GetTimestamp() + (long)(limit.TotalSeconds * Stopwatch.Frequency)
             : long.MaxValue;
@@ -219,6 +220,7 @@ public sealed class BuiltInEnginePlayer : IMoveProvider
                     alpha = score;
                     if (alpha >= beta)
                     {
+                        RecordKiller(ply, ttMove);
                         _tt[ttIndex] = new TtEntry
                         {
                             Hash = board.Hash,
@@ -306,15 +308,7 @@ public sealed class BuiltInEnginePlayer : IMoveProvider
                     alpha = score;
                     if (alpha >= beta)
                     {
-                        if (!move.IsCapture && !move.IsPromotion)
-                        {
-                            int slot = ply * 2;
-                            if (_killers[slot].Raw != move.Raw)
-                            {
-                                _killers[slot + 1] = _killers[slot];
-                                _killers[slot] = move;
-                            }
-                        }
+                        RecordKiller(ply, move);
                         break; // beta cutoff: opponent already had a better line earlier
                     }
                 }
@@ -399,6 +393,20 @@ public sealed class BuiltInEnginePlayer : IMoveProvider
         }
 
         return alpha;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void RecordKiller(int ply, Move move)
+    {
+        if ((move.Raw & 0xC000) != 0)
+            return;
+
+        int slot = ply * 2;
+        if (_killers[slot].Raw != move.Raw)
+        {
+            _killers[slot + 1] = _killers[slot];
+            _killers[slot] = move;
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
