@@ -23,19 +23,20 @@ public enum GameStatus : byte
 
 public static class GameRules
 {
-    public static int GenerateLegalMoves(Board board, Span<Move> legalMoves) // generates pseudo leagal moves into stackalloc[256], tests each with makemove / unmakemove
+    // Generates pseudo-legal moves directly into legalMoves and compacts legal ones in place
+    // (avoiding a second 512-byte zero-initialized stackalloc buffer per call).
+    public static int GenerateLegalMoves(Board board, Span<Move> legalMoves)
     {
-        Span<Move> pseudo = stackalloc Move[256];
-
-        int pseduoCount = MoveGenerator.GeneratePseudoLegalMoves(board, pseudo);
+        int pseudoCount = MoveGenerator.GeneratePseudoLegalMoves(board, legalMoves);
         int legalCount = 0;
 
-        for (int i = 0; i < pseduoCount; i++)
+        for (int i = 0; i < pseudoCount; i++)
         {
-            if (board.MakeMove(pseudo[i], out UndoState undo))
+            Move move = legalMoves[i];
+            if (board.MakeMove(move, out UndoState undo))
             {
-                board.UnmakeMove(pseudo[i], in undo);
-                legalMoves[legalCount++] = pseudo[i];
+                board.UnmakeMove(move, in undo);
+                legalMoves[legalCount++] = move;
             }
         }
 

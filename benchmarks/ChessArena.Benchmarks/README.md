@@ -7,7 +7,7 @@ Reproducible [BenchmarkDotNet](https://benchmarkdotnet.org/) and multi-threaded 
 | File | Workload |
 | --- | --- |
 | [`MoveGenBenchmarks.cs`](MoveGenBenchmarks.cs) | Naive `[8,8]` board vs. bitboard legal move generation and `Perft(3)` (97,862 nodes) on Kiwipete |
-| [`EngineBenchmarks.cs`](EngineBenchmarks.cs) | Leaf `Evaluator.Evaluate` and fixed-depth cold-transposition-table searches (Kiwipete depth 4, Startpos depth 5) |
+| [`EngineBenchmarks.cs`](EngineBenchmarks.cs) | Leaf `Evaluator.Evaluate` and fixed-depth cold-transposition-table searches across 4 phases (Kiwipete D4, Startpos D5, Middlegame D4, Endgame D5) |
 | [`Program.cs`](Program.cs) (`SliderBenchmarks`) | Sliding-piece attack lookups (`Rook`, `Bishop`, `Queen`): Lazy vs. `BMI2`/`PEXT` vs. Plain Magic vs. Fancy Magic (`OperationsPerInvoke = 1024`, deterministic `Random(42)` masks) |
 | [`QueueBenchmarks.cs`](QueueBenchmarks.cs) | Single-threaded roundtrip latency: `lock + Queue<T>` vs. `Channel<T>` |
 | [`LoadBenchmarks.cs`](LoadBenchmarks.cs) | Multi-threaded producer/consumer contention harness: `lock + Queue<T>` vs. `Channel<T>` |
@@ -52,9 +52,9 @@ LaunchCount=1  WarmupCount=5
 | Method                  | Mean           | Error        | StdDev       | Allocated |
 | ----------------------- | -------------: | -----------: | -----------: | --------: |
 | LegalMoveCount_Naive    |     2,580.3 ns |      8.87 ns |      7.86 ns |         - |
-| LegalMoveCount_Bitboard |       902.2 ns |      7.53 ns |      6.29 ns |         - |
+| LegalMoveCount_Bitboard |       843.2 ns |      1.64 ns |      1.54 ns |         - |
 | Perft3_Naive            | 5,988,563.3 ns | 15,323.43 ns | 13,583.82 ns |         - |
-| Perft3_Bitboard         | 2,104,966.4 ns | 10,736.80 ns |  9,517.90 ns |         - |
+| Perft3_Bitboard         | 1,863,473.2 ns |  4,832.93 ns |  4,520.73 ns |         - |
 
 ### 2. Sliding-piece attacks (`SliderBenchmarks` — hardware `BMI2`/`PEXT`)
 
@@ -97,12 +97,14 @@ LaunchCount=1  WarmupCount=5
 
 Each search calls `ResetTranspositionTable()` inside the benchmark body so every invocation searches from scratch instead of replaying a warm table (note: the 4 MiB `Array.Clear` is therefore included in the search timing).
 
-| Method                 | Baseline      | Pass 2 (DeepSeek V4.1 Flash) | Pass 3 (Gemini 4 Neon) | Pass 4 (Gemini 4 Neon) | Total Gain        | Allocated |
-| ---------------------- | ------------: | ---------------------------: | ---------------------: | ---------------------: | ----------------: | --------: |
-| Evaluate_Kiwipete      |     22.45 ns  |                    19.41 ns  |              18.96 ns  |              19.55 ns  | -12.9% (1.15x)    |         - |
-| Evaluate_Middlegame    |     22.18 ns  |                    19.45 ns  |              18.72 ns  |              19.51 ns  | -12.0% (1.14x)    |         - |
-| Search_Depth4_Kiwipete |  6,498,987 ns |                 5,414,526 ns |           3,560,320 ns |           3,073,678 ns | -52.7% (2.11x)    |         - |
-| Search_Depth5_StartPos |  1,373,201 ns |                 1,128,527 ns |             887,108 ns |             673,346 ns | -51.0% (2.04x)    |         - |
+| Method                   | Baseline      | Pass 2 (DeepSeek V4.1 Flash) | Pass 3 (Gemini 4 Neon) | Pass 4 (Gemini 4 Neon) | Pass 5 (Gemini 4 Neon) | Total Gain           | Allocated |
+| ------------------------ | ------------: | ---------------------------: | ---------------------: | ---------------------: | ---------------------: | -------------------: | --------: |
+| Evaluate_Kiwipete        |     22.45 ns  |                    19.41 ns  |              18.96 ns  |              19.55 ns  |              19.55 ns  | -12.9% (1.15x)       |         - |
+| Evaluate_Middlegame      |     22.18 ns  |                    19.45 ns  |              18.72 ns  |              19.51 ns  |              19.51 ns  | -12.0% (1.14x)       |         - |
+| Search_Depth4_Kiwipete   |  6,498,987 ns |                 5,414,526 ns |           3,560,320 ns |           3,073,678 ns |           2,892,100 ns | -55.5% (2.25x)       |         - |
+| Search_Depth5_StartPos   |  1,373,201 ns |                 1,128,527 ns |             887,108 ns |             673,346 ns |             646,516 ns | -52.9% (2.12x)       |         - |
+| Search_Depth4_Middlegame |            —  |                           —  |                     —  |           1,694,500 ns |           1,541,200 ns | -9.0% (1.10x vs P4)  |         - |
+| Search_Depth5_Endgame    |            —  |                           —  |                     —  |             284,974 ns |             253,850 ns | -10.9% (1.12x vs P4) |         - |
 
 `Evaluator.Evaluate` is the public O(pieces) reference using a single flat `int[12 * 64]` signed table; the engine itself reads an O(1) running score (`WhiteScore` seeded once, `MoveDelta` per make/unmake) and quiescence uses a dedicated capture/promotion-only move generator (`GeneratePseudoLegalCaptures`), skipping quiet moves and castling attack checks at leaf nodes.
 

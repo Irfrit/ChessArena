@@ -537,22 +537,190 @@ public static class MoveGenerator
         count = c;
     }
 
-    public static ulong Perft(Board board, int depth)
+    // Verifies that a cached transposition-table move is pseudo-legal on the current board
+    // (guards against 64-bit Zobrist hash collisions before skipping full move generation).
+    public static bool IsPseudoLegal(Board board, Move move)
     {
-        if (depth == 0)
-            return 1;
+        if (move.Raw == 0)
+            return false;
 
+        int from = move.From;
+        int to = move.To;
+        MoveFlags flags = move.Flags;
+        Color us = board.SideToMove;
+        int usInt = (int)us;
+        int usPawnIdx = usInt * 6;
+        byte[] mb = board.Mailbox;
+
+        byte movingIdx = mb[from];
+        int pieceType = movingIdx - usPawnIdx;
+        if ((uint)pieceType >= 6)
+            return false;
+
+        ulong toBit = 1UL << to;
+        if ((board.Occupancies[usInt] & toBit) != 0)
+            return false;
+
+        byte targetIdx = mb[to];
+        if (flags == MoveFlags.EnPassant)
+        {
+            if (pieceType != (int)PieceType.Pawn || to != board.EnPassantSquare || targetIdx != Board.Empty)
+                return false;
+            if ((Attacks.GetPawnAttacks(us, from) & toBit) == 0)
+                return false;
+            int epCapSq = to + (usInt << 4) - 8;
+            int enemyPawnIdx = (usInt ^ 1) * 6;
+            return mb[epCapSq] == enemyPawnIdx;
+        }
+
+        if (move.IsCapture)
+        {
+            if (targetIdx == Board.Empty)
+                return false;
+        }
+        else if (targetIdx != Board.Empty)
+        {
+            return false;
+        }
+
+        if (move.IsPromotion)
+        {
+            int promoRank = us == Color.White ? 7 : 0;
+            if (pieceType != (int)PieceType.Pawn || (to >> 3) != promoRank)
+                return false;
+            if (move.IsCapture)
+                return (Attacks.GetPawnAttacks(us, from) & toBit) != 0;
+            int push = us == Color.White ? 8 : -8;
+            return to == from + push;
+        }
+
+        ulong all = board.Occupancies[2];
+        switch ((PieceType)pieceType)
+        {
+            case PieceType.Pawn:
+            {
+                int promoRank = us == Color.White ? 7 : 0;
+                if ((to >> 3) == promoRank)
+                    return false;
+                if (flags == MoveFlags.Capture)
+                    return (Attacks.GetPawnAttacks(us, from) & toBit) != 0;
+                int push = us == Color.White ? 8 : -8;
+                if (flags == MoveFlags.Quiet)
+                    return to == from + push;
+                if (flags == MoveFlags.DoublePawnPush)
+                {
+                    int startRank = us == Color.White ? 1 : 6;
+                    return (from >> 3) == startRank
+                        && to == from + push * 2
+                        && mb[from + push] == Board.Empty;
+                }
+                return false;
+            }
+            case PieceType.Knight:
+                return (flags == MoveFlags.Quiet || flags == MoveFlags.Capture)
+                    && (Attacks.Knight[from] & toBit) != 0;
+            case PieceType.Bishop:
+                return (flags == MoveFlags.Quiet || flags == MoveFlags.Capture)
+                    && (SliderAttacks.GetBishopAttacks(from, all) & toBit) != 0;
+            case PieceType.Rook:
+                return (flags == MoveFlags.Quiet || flags == MoveFlags.Capture)
+                    && (SliderAttacks.GetRookAttacks(from, all) & toBit) != 0;
+            case PieceType.Queen:
+                return (flags == MoveFlags.Quiet || flags == MoveFlags.Capture)
+                    && (SliderAttacks.GetQueenAttacks(from, all) & toBit) != 0;
+            case PieceType.King:
+            {
+                if (flags == MoveFlags.Quiet || flags == MoveFlags.Capture)
+                    return (Attacks.King[from] & toBit) != 0;
+
+                Color them = us == Color.White ? Color.Black : Color.White;
+                if (flags == MoveFlags.KingCastle)
+                {
+                    if (us == Color.White)
+                        return from == (int)Square.E1
+                            && to == (int)Square.G1
+                            && (board.Castling & CastlingRights.WhiteKing) != 0
+                            && (all & ((1UL << (int)Square.F1) | (1UL << (int)Square.G1))) == 0
+                            && !IsSquareAttacked(board, (int)Square.E1, them)
+                            && !IsSquareAttacked(board, (int)Square.F1, them)
+                            && !IsSquareAttacked(board, (int)Square.G1, them);
+                    return from == (int)Square.E8
+                        && to == (int)Square.G8
+                        && (board.Castling & CastlingRights.BlackKing) != 0
+                        && (all & ((1UL << (int)Square.F8) | (1UL << (int)Square.G8))) == 0
+                        && !IsSquareAttacked(board, (int)Square.E8, them)
+                        && !IsSquareAttacked(board, (int)Square.F8, them)
+                        && !IsSquareAttacked(board, (int)Square.G8, them);
+                }
+                if (flags == MoveFlags.QueenCastle)
+                {
+                    if (us == Color.White)
+                        return from == (int)Square.E1
+                            && to == (int)Square.C1
+                            && (board.Castling & CastlingRights.WhiteQueen) != 0
+                            && (
+                                all
+                                & (
+                                    (1UL << (int)Square.D1)
+                                    | (1UL << (int)Square.C1)
+                                    | (1UL << (int)Square.B1)
+                                )
+                            ) == 0
+                            && !IsSquareAttacked(board, (int)Square.E1, them)
+                            && !IsSquareAttacked(board, (int)Square.D1, them)
+                            && !IsSquareAttacked(board, (int)Square.C1, them);
+                    return from == (int)Square.E8
+                        && to == (int)Square.C8
+                        && (board.Castling & CastlingRights.BlackQueen) != 0
+                        && (
+                            all
+                            & (
+                                (1UL << (int)Square.D8)
+                                | (1UL << (int)Square.C8)
+                                | (1UL << (int)Square.B8)
+                            )
+                        ) == 0
+                        && !IsSquareAttacked(board, (int)Square.E8, them)
+                        && !IsSquareAttacked(board, (int)Square.D8, them)
+                        && !IsSquareAttacked(board, (int)Square.C8, them);
+                }
+                return false;
+            }
+            default:
+                return false;
+        }
+    }
+
+    // Splits depth == 0 out so leaf calls never enter a stackalloc prologue (which otherwise
+    // zero-initializes 512 B per leaf node under .NET's localsinit). Still executes full
+    // MakeMove/UnmakeMove legality checks on every leaf move.
+    public static ulong Perft(Board board, int depth) =>
+        depth <= 0 ? 1UL : PerftCore(board, depth);
+
+    private static ulong PerftCore(Board board, int depth)
+    {
         Span<Move> moves = stackalloc Move[256];
-
         int count = GeneratePseudoLegalMoves(board, moves);
 
         ulong nodes = 0;
+        if (depth == 1)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                if (board.MakeMove(moves[i], out UndoState undo))
+                {
+                    nodes++;
+                    board.UnmakeMove(moves[i], in undo);
+                }
+            }
+            return nodes;
+        }
 
         for (int i = 0; i < count; i++)
         {
             if (board.MakeMove(moves[i], out UndoState undo))
             {
-                nodes += Perft(board, depth - 1);
+                nodes += PerftCore(board, depth - 1);
                 board.UnmakeMove(moves[i], in undo);
             }
         }

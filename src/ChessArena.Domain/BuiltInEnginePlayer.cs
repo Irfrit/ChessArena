@@ -34,6 +34,10 @@ public sealed class BuiltInEnginePlayer : IMoveProvider
     private readonly ulong _ttMask;
     private readonly int _maxDepth;
     private readonly ulong[] _hashStack = new ulong[1024];
+    // Flat L1-resident move/score stacks indexed by moveStart across plies: avoids .NET's
+    // per-call localsinit zero-filling of 768-1,024 B stackalloc buffers on every Negamax/Quiesce.
+    private readonly Move[] _moveStack = new Move[8192];
+    private readonly int[] _scoreStack = new int[8192];
 
     private int _historyCount;
     private int _eval; // White-positive material+PST, updated incrementally along the search path
@@ -95,7 +99,15 @@ public sealed class BuiltInEnginePlayer : IMoveProvider
         // Iterative deepening: search depth 1, 2, 3... reusing TT best move from depth d-1 first
         for (int depth = 1; depth <= depthLimit; depth++)
         {
-            int score = Negamax(board, depth, -Infinity, Infinity, ply: 0, out Move iterationBest);
+            int score = Negamax(
+                board,
+                depth,
+                -Infinity,
+                Infinity,
+                ply: 0,
+                moveStart: 0,
+                out Move iterationBest
+            );
             if (_aborted)
                 break;
 
@@ -118,7 +130,15 @@ public sealed class BuiltInEnginePlayer : IMoveProvider
         return bestMove;
     }
 
-    private int Negamax(Board board, int depth, int alpha, int beta, int ply, out Move bestMove)
+    private int Negamax(
+        Board board,
+        int depth,
+        int alpha,
+        int beta,
+        int ply,
+        int moveStart,
+        out Move bestMove
+    )
     {
         bestMove = default;
 
@@ -133,8 +153,8 @@ public sealed class BuiltInEnginePlayer : IMoveProvider
                 return 0;
         }
 
-        if (depth <= 0 || ply >= MaxPly - 1)
-            return Quiesce(board, alpha, beta);
+        if (depth <= 0 || ply >= MaxPly - 1 || moveStart + 256 > _moveStack.Length)
+            return Quiesce(board, alpha, beta, moveStart);
 
         int alphaOrig = alpha;
         Move ttMove = default;
@@ -158,32 +178,85 @@ public sealed class BuiltInEnginePlayer : IMoveProvider
             }
         }
 
-        Span<Move> moves = stackalloc Move[256];
+        int bestScore = -Infinity;
+        int legalMoves = 0;
+        bool ttTried = false;
+        ushort ttRaw = ttMove.Raw;
+
+        // Try the TT best move before generating all pseudo-legal moves: ~85% of cut-nodes
+        // fail high immediately and skip move generation + scoring completely.
+        if (ttRaw != 0 && MoveGenerator.IsPseudoLegal(board, ttMove))
+        {
+            ttTried = true;
+            int evalBefore = _eval;
+            int evalDelta = Evaluator.MoveDelta(board, ttMove);
+
+            if (board.MakeMove(ttMove, out UndoState ttUndo))
+            {
+                _eval += evalDelta;
+                legalMoves = 1;
+                _hashStack[_historyCount++] = board.Hash;
+
+                int score = -Negamax(board, depth - 1, -beta, -alpha, ply + 1, moveStart, out _);
+
+                _historyCount--;
+                board.UnmakeMove(ttMove, in ttUndo);
+                _eval = evalBefore;
+
+                if (_aborted)
+                    return 0;
+
+                bestScore = score;
+                bestMove = ttMove;
+                if (score > alpha)
+                {
+                    alpha = score;
+                    if (alpha >= beta)
+                    {
+                        _tt[ttIndex] = new TtEntry
+                        {
+                            Hash = board.Hash,
+                            BestMove = ttMove,
+                            Score = ToTtScore(score, ply),
+                            Depth = (byte)depth,
+                            Flag = TtFlag.LowerBound,
+                        };
+                        return score;
+                    }
+                }
+            }
+        }
+
+        Span<Move> moves = _moveStack.AsSpan(moveStart, 256);
         int count = MoveGenerator.GeneratePseudoLegalMoves(board, moves);
-        // Partition positive-scored moves (TT move, captures, promotions) into [0..scoredCount)
+        // Partition positive-scored moves (captures, promotions) into [0..scoredCount)
         // so PickNextMove only sorts those ~4-6 moves and skips O(n^2) scans over quiet moves.
-        // Fixed stackalloc avoids dynamic localloc / frame-pointer overhead in RyuJIT.
-        Span<int> scores = stackalloc int[128];
+        Span<int> scores = _scoreStack.AsSpan(moveStart, 256);
         int scoredCount = 0;
         byte[] mailbox = board.Mailbox;
         int[] values = Evaluator.PieceValuesByIndex;
-        ushort ttRaw = ttMove.Raw;
 
-        for (int i = 0; i < count; i++)
+        for (int i = 0; i < count; )
         {
             Move m = moves[i];
-            int s = ScoreMove(mailbox, values, m, ttRaw);
-            if (s > 0)
+            if (ttTried && m.Raw == ttRaw)
             {
+                moves[i] = moves[--count];
+                continue;
+            }
+
+            // Bits 14 (capture) and 15 (promotion): single mask fast-rejects ~85% quiet moves.
+            if ((m.Raw & 0xC000) != 0)
+            {
+                int s = ScoreCapture(mailbox, values, m);
                 if (i != scoredCount)
                     (moves[scoredCount], moves[i]) = (moves[i], moves[scoredCount]);
                 scores[scoredCount++] = s;
             }
+            i++;
         }
 
-        int bestScore = -Infinity;
-        int legalMoves = 0;
-
+        int childMoveStart = moveStart + count;
         for (int i = 0; i < count; i++)
         {
             if (i < scoredCount)
@@ -199,7 +272,7 @@ public sealed class BuiltInEnginePlayer : IMoveProvider
             legalMoves++;
             _hashStack[_historyCount++] = board.Hash;
 
-            int score = -Negamax(board, depth - 1, -beta, -alpha, ply + 1, out _);
+            int score = -Negamax(board, depth - 1, -beta, -alpha, ply + 1, childMoveStart, out _);
 
             _historyCount--;
             board.UnmakeMove(move, in undo);
@@ -243,7 +316,7 @@ public sealed class BuiltInEnginePlayer : IMoveProvider
     }
 
     // Capture-only Alpha-Beta at depth 0 to eliminate the horizon effect.
-    private int Quiesce(Board board, int alpha, int beta)
+    private int Quiesce(Board board, int alpha, int beta, int moveStart)
     {
         if ((++_nodes & 2047) == 0 && CheckTimeUp())
             return 0;
@@ -254,12 +327,15 @@ public sealed class BuiltInEnginePlayer : IMoveProvider
         if (standPat > alpha)
             alpha = standPat;
 
-        Span<Move> moves = stackalloc Move[128];
+        if (moveStart + 128 > _moveStack.Length)
+            return alpha;
+
+        Span<Move> moves = _moveStack.AsSpan(moveStart, 128);
         int captureCount = MoveGenerator.GeneratePseudoLegalCaptures(board, moves);
         if (captureCount == 0)
             return alpha;
 
-        Span<int> scores = stackalloc int[128];
+        Span<int> scores = _scoreStack.AsSpan(moveStart, captureCount);
         if (captureCount > 1)
         {
             byte[] mailbox = board.Mailbox;
@@ -268,6 +344,7 @@ public sealed class BuiltInEnginePlayer : IMoveProvider
                 scores[i] = ScoreCapture(mailbox, values, moves[i]);
         }
 
+        int childMoveStart = moveStart + captureCount;
         for (int i = 0; i < captureCount; i++)
         {
             if (captureCount > 1)
@@ -281,7 +358,7 @@ public sealed class BuiltInEnginePlayer : IMoveProvider
 
             _eval += evalDelta;
 
-            int score = -Quiesce(board, -beta, -alpha);
+            int score = -Quiesce(board, -beta, -alpha, childMoveStart);
             board.UnmakeMove(move, in undo);
             _eval = evalBefore;
 
@@ -295,20 +372,6 @@ public sealed class BuiltInEnginePlayer : IMoveProvider
         }
 
         return alpha;
-    }
-
-    // MVV-LVA move ordering: TT move first, then high-value victims captured by low-value attackers.
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int ScoreMove(byte[] mailbox, int[] values, Move move, ushort ttRaw)
-    {
-        if (move.Raw == ttRaw && ttRaw != 0)
-            return 1_000_000;
-
-        // Bits 14 (capture) and 15 (promotion): single mask fast-rejects ~85% quiet moves.
-        if ((move.Raw & 0xC000) == 0)
-            return 0;
-
-        return ScoreCapture(mailbox, values, move);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

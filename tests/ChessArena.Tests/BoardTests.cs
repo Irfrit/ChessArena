@@ -155,4 +155,45 @@ public class BoardTests
         actual.Sort();
         Assert.Equal(expected, actual);
     }
+
+    [Theory]
+    [InlineData(Board.StartFen)]
+    [InlineData("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1")]
+    [InlineData("r3k2r/8/8/8/8/8/8/R3K2R b KQkq - 0 1")]
+    [InlineData("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1")]
+    [InlineData("4k3/8/8/8/3pP3/8/8/4K3 b - e3 0 1")]
+    [InlineData("4k3/P7/8/8/8/8/8/4K3 w - - 0 1")]
+    [InlineData("4k3/8/8/8/8/8/p7/1R2K3 b - - 0 1")]
+    [InlineData("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1")]
+    public void IsPseudoLegal_AcceptsAllGeneratedMoves_AndRejectsInvalidOnes(string fen)
+    {
+        var board = Board.FromFen(fen);
+        Span<Move> pseudo = stackalloc Move[256];
+        int count = MoveGenerator.GeneratePseudoLegalMoves(board, pseudo);
+
+        var valid = new HashSet<ushort>();
+        for (int i = 0; i < count; i++)
+        {
+            Assert.True(MoveGenerator.IsPseudoLegal(board, pseudo[i]));
+            valid.Add(pseudo[i].Raw);
+        }
+
+        Assert.False(MoveGenerator.IsPseudoLegal(board, default));
+
+        // Sample bogus moves from another position and corrupted flags to verify collision safety.
+        Move[] probes =
+        [
+            new Move((int)Square.E2, (int)Square.E5, MoveFlags.Quiet),
+            new Move((int)Square.A1, (int)Square.H8, MoveFlags.Capture),
+            new Move((int)Square.E1, (int)Square.G1, MoveFlags.KingCastle),
+            new Move((int)Square.E1, (int)Square.C1, MoveFlags.QueenCastle),
+            new Move((int)Square.E8, (int)Square.G8, MoveFlags.KingCastle),
+            new Move((int)Square.E5, (int)Square.D6, MoveFlags.EnPassant),
+            new Move((int)Square.A7, (int)Square.A8, MoveFlags.QueenPromo),
+            new Move((int)Square.A7, (int)Square.A8, MoveFlags.Quiet),
+        ];
+
+        foreach (Move probe in probes)
+            Assert.Equal(valid.Contains(probe.Raw), MoveGenerator.IsPseudoLegal(board, probe));
+    }
 }

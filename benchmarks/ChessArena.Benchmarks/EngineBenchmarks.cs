@@ -16,9 +16,14 @@ public class EngineBenchmarks
     private const string MiddlegameFen =
         "r1bq1rk1/pp2bppp/2n1pn2/2pp4/3P1B2/2PBPN2/PP1N1PPP/R2Q1RK1 w - - 0 1";
 
+    // Tactical rook + pawn endgame (Perft Position 3) with promotion threats and open lines.
+    private const string EndgameFen =
+        "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1";
+
     private Board _kiwipete = null!;
     private Board _middlegame = null!;
     private Board _startPos = null!;
+    private Board _endgame = null!;
     private BuiltInEnginePlayer _engine = null!;
 
     [GlobalSetup]
@@ -27,6 +32,7 @@ public class EngineBenchmarks
         _kiwipete = Board.FromFen(KiwipeteFen);
         _middlegame = Board.FromFen(MiddlegameFen);
         _startPos = Board.FromFen();
+        _endgame = Board.FromFen(EndgameFen);
         _engine = new BuiltInEnginePlayer(maxDepth: 8);
     }
 
@@ -60,5 +66,19 @@ public class EngineBenchmarks
     {
         _engine.ResetTranspositionTable();
         return _engine.SearchBestMove(_startPos, maxDepth: 5).Raw;
+    }
+
+    [Benchmark]
+    public int Search_Depth4_Middlegame()
+    {
+        _engine.ResetTranspositionTable();
+        return _engine.SearchBestMove(_middlegame, maxDepth: 4).Raw;
+    }
+
+    [Benchmark]
+    public int Search_Depth5_Endgame()
+    {
+        _engine.ResetTranspositionTable();
+        return _engine.SearchBestMove(_endgame, maxDepth: 5).Raw;
     }
 }
