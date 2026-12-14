@@ -38,6 +38,8 @@ public sealed class BuiltInEnginePlayer : IMoveProvider
     // per-call localsinit zero-filling of 768-1,024 B stackalloc buffers on every Negamax/Quiesce.
     private readonly Move[] _moveStack = new Move[8192];
     private readonly int[] _scoreStack = new int[8192];
+    // Two killer slots per ply: quiet moves that last caused a beta cutoff at that depth.
+    private readonly Move[] _killers = new Move[MaxPly * 2];
 
     private int _historyCount;
     private int _eval; // White-positive material+PST, updated incrementally along the search path
@@ -54,8 +56,12 @@ public sealed class BuiltInEnginePlayer : IMoveProvider
         _ttMask = (ulong)(ttSize - 1);
     }
 
-    // Drops all cached positions, e.g. between games on a long-lived engine instance.
-    public void ResetTranspositionTable() => Array.Clear(_tt);
+    // Drops all cached positions and move-ordering hints, e.g. between games on a long-lived instance.
+    public void ResetTranspositionTable()
+    {
+        Array.Clear(_tt);
+        Array.Clear(_killers);
+    }
 
     public Task<Move> GetBestMoveAsync(
         Board board,
@@ -235,6 +241,8 @@ public sealed class BuiltInEnginePlayer : IMoveProvider
         int scoredCount = 0;
         byte[] mailbox = board.Mailbox;
         int[] values = Evaluator.PieceValuesByIndex;
+        ushort killer1 = _killers[ply * 2].Raw;
+        ushort killer2 = _killers[ply * 2 + 1].Raw;
 
         for (int i = 0; i < count; )
         {
@@ -249,6 +257,14 @@ public sealed class BuiltInEnginePlayer : IMoveProvider
             if ((m.Raw & 0xC000) != 0)
             {
                 int s = ScoreCapture(mailbox, values, m);
+                if (i != scoredCount)
+                    (moves[scoredCount], moves[i]) = (moves[i], moves[scoredCount]);
+                scores[scoredCount++] = s;
+            }
+            else if (m.Raw == killer1 || m.Raw == killer2)
+            {
+                // Slot killers right after captures (below capture/promo scores, above quiets).
+                int s = m.Raw == killer1 ? 60_000 : 50_000;
                 if (i != scoredCount)
                     (moves[scoredCount], moves[i]) = (moves[i], moves[scoredCount]);
                 scores[scoredCount++] = s;
@@ -289,7 +305,18 @@ public sealed class BuiltInEnginePlayer : IMoveProvider
                 {
                     alpha = score;
                     if (alpha >= beta)
+                    {
+                        if (!move.IsCapture && !move.IsPromotion)
+                        {
+                            int slot = ply * 2;
+                            if (_killers[slot].Raw != move.Raw)
+                            {
+                                _killers[slot + 1] = _killers[slot];
+                                _killers[slot] = move;
+                            }
+                        }
                         break; // beta cutoff: opponent already had a better line earlier
+                    }
                 }
             }
         }

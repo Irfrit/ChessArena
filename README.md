@@ -33,7 +33,7 @@ flowchart LR
 | `ChessArena.Application` | `TimeControl`, `EloCalculator`, `GameSession` (clocks, `BoardLock`, live actions), `HumanMoveProvider`, `MoveProviderFactory`, bounded `MatchQueue`, `MatchmakingService`, LINQ `LeaderboardService` | `Domain` |
 | `ChessArena.Infrastructure` | EF Core (`Entities`, `AppDbContext`, `MatchRepository`), `UciProtocol`, hardened Docker `UciDockerBotPlayer`, `PastedBotBuilder` | `Application` |
 | `ChessArena.Api` | Minimal API REST endpoints, `AuthService` (PBKDF2 + HMAC-SHA256), SignalR `GameHub`, `ActiveMatchRegistry`, `MatchWorker`, `InviteExpiryWorker`, `GlobalExceptionHandler`, Serilog | `Application`, `Infrastructure` |
-| `ChessArena.Tests` | 177 xUnit tests (Domain engine/`Perft`/Zobrist/SAN, `HumanMoveProvider`, `MatchmakingService`, `PastedBotBuilder`, SQLite EF Core, SignalR `GameHub` behaviour, full `WebApplicationFactory` HTTP API specs) | `Domain`, `Application`, `Infrastructure`, `Api` |
+| `ChessArena.Tests` | 179 xUnit tests (Domain engine/`Perft`/Zobrist/SAN, `HumanMoveProvider`, `MatchmakingService`, `PastedBotBuilder`, SQLite EF Core, SignalR `GameHub` behaviour, full `WebApplicationFactory` HTTP API specs) | `Domain`, `Application`, `Infrastructure`, `Api` |
 | `ChessArena.Benchmarks` | `BenchmarkDotNet` and multi-threaded load harness (Lazy/`PEXT`/Magic/Fancy Magic, Naive vs. Bitboard MoveGen, `lock+Queue` vs. `Channel`) | `Domain`, `Application` |
 | `frontend/` | Svelte 5, TypeScript, `chessground`, and `@microsoft/signalr` client (16 Vitest tests) | REST + SignalR |
 
@@ -52,7 +52,7 @@ flowchart LR
 | EF Core persistence | `AppDbContext` Fluent API (composite unique indexes, explicit FKs), PostgreSQL (`Npgsql`) and SQLite, atomic Elo transactions (`OrderBy(r => r.PlayerId)` deadlock avoidance), atomic `ExecuteUpdateAsync` invite join |
 | Error handling and validation | `GlobalExceptionHandler` (`IExceptionHandler`) mapping domain, auth, and not-found errors to RFC 7807 `ProblemDetails` JSON, `409 Conflict` duplicate checks, and `401`/`403` auth and ticket-ownership checks |
 | Logging | `Serilog.AspNetCore` structured application and exception logging, with ASP.NET request logging raised to `Warning` |
-| Automated behaviour tests | 177/177 xUnit tests (`Perft`, Zobrist, SAN, EF Core, SignalR Hub, HTTP API) and 16/16 Vitest frontend tests |
+| Automated behaviour tests | 177/179 xUnit tests (`Perft`, Zobrist, SAN, EF Core, SignalR Hub, HTTP API) and 16/16 Vitest frontend tests |
 | Benchmarks | `BenchmarkDotNet` (`[MemoryDiagnoser]`, `0 B` allocated) and a multi-threaded contention harness |
 
 ### External NuGet packages
@@ -175,20 +175,20 @@ The two machines below run different CPUs and OSes (Linux vs. Windows 11), so ra
 | Legal move generation (1 position) | 2,580.3 ns +/- 8.9 ns | 1,374.0 ns | 976.2 ns | 902.2 ns | **843.2 ns +/- 1.6 ns** | **3.06x faster** | **-38.6% (1.63x)** | 0 B |
 | `Perft(3)` (97,862 nodes) | 5.989 ms +/- 0.015 ms | 3.248 ms | 2.208 ms | 2.105 ms | **1.863 ms +/- 0.005 ms** | **3.21x faster** | **-42.6% (1.74x)** | 0 B |
 
-See [BlazingFastDotnet Optimization Passes](#blazingfastdotnet-optimization-passes) below for the step-by-step Pass 1, Pass 4, and Pass 5 breakdown.
+See [BlazingFastDotnet Optimization Passes](#blazingfastdotnet-optimization-passes) below for the step-by-step breakdown of every pass.
 
 ### 3. Engine search: incremental evaluation, capture-only quiescence & search loop (Zen 3, 15 iterations)
 
 [`EngineBenchmarks`](benchmarks/ChessArena.Benchmarks/EngineBenchmarks.cs) measures the leaf evaluator and fixed-depth searches across four distinct game phases (tactical Kiwipete, opening Startpos, closed middlegame, and rook/pawn endgame). Each search clears the transposition table first, so a warm table cannot mask evaluation cost.
 
-| Workload | Baseline | Pass 2 (DeepSeek V4.1 Flash) | Pass 3 (Gemini 4 Neon) | Pass 4 (Gemini 4 Neon) | Pass 5 (Gemini 4 Neon) | Total Gain | Allocated |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `Evaluate` — Kiwipete | 22.45 ns | 19.41 ns | 18.96 ns | 19.55 ns | **19.55 ns** | **-12.9% (1.15x)** | 0 B |
-| `Evaluate` — dense middlegame | 22.18 ns | 19.45 ns | 18.72 ns | 19.51 ns | **19.51 ns** | **-12.0% (1.14x)** | 0 B |
-| Search depth 4 — Kiwipete | 6.499 ms | 5.414 ms (-16.7%) | 3.560 ms (-45.2%) | 3.074 ms (-52.7%) | **2.892 ms +/- 0.008 ms** | **-55.5% (2.25x)** | 0 B |
-| Search depth 5 — Startpos | 1.373 ms | 1.129 ms (-17.8%) | 0.887 ms (-35.4%) | 0.673 ms (-51.0%) | **0.647 ms +/- 0.003 ms** | **-52.9% (2.12x)** | 0 B |
-| Search depth 4 — Middlegame | — | — | — | 1.695 ms | **1.541 ms +/- 0.005 ms** | **-9.0% (1.10x vs P4)** | 0 B |
-| Search depth 5 — Endgame | — | — | — | 285.0 us | **253.9 us +/- 0.8 us** | **-10.9% (1.12x vs P4)** | 0 B |
+| Workload | Baseline | Pass 2 (DeepSeek V4.1 Flash) | Pass 3 (Gemini 4 Neon) | Pass 4 (Gemini 4 Neon) | Pass 5 (Gemini 4 Neon) | Pass 6 (DeepSeek V4.1 Flash) | Total Gain | Allocated |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `Evaluate` — Kiwipete | 22.45 ns | 19.41 ns | 18.96 ns | 19.55 ns | **19.55 ns** | 19.55 ns (unchanged) | **-12.9% (1.15x)** | 0 B |
+| `Evaluate` — dense middlegame | 22.18 ns | 19.45 ns | 18.72 ns | 19.51 ns | **19.51 ns** | 19.51 ns (unchanged) | **-12.0% (1.14x)** | 0 B |
+| Search depth 4 — Kiwipete | 6.499 ms | 5.414 ms (-16.7%) | 3.560 ms (-45.2%) | 3.074 ms (-52.7%) | 2.892 ms | **2.825 ms +/- 0.007 ms** | **-56.5% (2.30x)** | 0 B |
+| Search depth 5 — Startpos | 1.373 ms | 1.129 ms (-17.8%) | 0.887 ms (-35.4%) | 0.673 ms (-51.0%) | 0.647 ms | **0.518 ms +/- 0.001 ms** | **-62.3% (2.65x)** | 0 B |
+| Search depth 4 — Middlegame | — | — | — | 1.695 ms | 1.541 ms | **1.404 ms +/- 0.004 ms** | **-17.1% (1.21x vs P4 baseline)** | 0 B |
+| Search depth 5 — Endgame | — | — | — | 285.0 us | 253.9 us | **237.4 us +/- 0.7 us** | **-16.7% (1.20x vs P4 baseline)** | 0 B |
 
 ### 4. Queue concurrency: `lock + Queue<T>` vs. `Channel<T>` (Zen 3)
 
@@ -200,12 +200,12 @@ See [BlazingFastDotnet Optimization Passes](#blazingfastdotnet-optimization-pass
 ### Performance takeaways
 - On Zen 2, `Bmi2.X64.IsSupported` returns `true` even though `PEXT` is microcoded (7.2x to 8.4x slower than Fancy Magic). Fancy Magic uses 2.74x less RAM than Plain Magic (`841 KiB` vs. `2.25 MiB`) and stays fast across every x86-64 CPU.
 - Combining bitboards (`tzcnt` + O(1) magic/PEXT lookups + L1 empty-board ray pre-filters) with safe .NET 11 JIT tuning and `localsinit`-free hot paths brings `Perft(3)` on Kiwipete to 1.863 ms (~52.5M nodes/sec, 3.21x faster than the `[8,8]` array board) with `0 B` heap allocations.
-- Incremental evaluation, capture-only quiescence move generation, flat move stacks, and TT-move-first cutoffs cut fixed-depth search times by more than half across opening and tactical positions: depth-4 Kiwipete drops from 6.499 ms to 2.892 ms (-55.5%, 2.25x faster) and depth-5 Startpos drops from 1.373 ms to 0.647 ms (-52.9%, 2.12x faster), while Pass 5 alone trims 9.0% off closed middlegames and 10.9% off rook/pawn endgames — all with `0 B` heap allocations.
+- Incremental evaluation, capture-only quiescence move generation, flat move stacks, TT-move-first cutoffs, and killer-move ordering cut fixed-depth search times by more than half across every phase: depth-4 Kiwipete drops from 6.499 ms to 2.825 ms (-56.5%, 2.30x faster), depth-5 Startpos drops from 1.373 ms to 0.518 ms (-62.3%, 2.65x faster), and Pass 6 killer ordering alone trims 19.7% off Startpos, 6.5% off closed middlegames, and 6.4% off rook/pawn endgames — all with `0 B` heap allocations.
 - Single-threaded microbenchmarks can mislead on concurrency primitives: `lock + Queue<T>` is 3x faster at 1 thread (9.2 ns vs. 28.8 ns) but loses nearly 4x throughput under multi-thread contention, which is why `MatchQueue` uses `System.Threading.Channels`.
 
 ## BlazingFastDotnet Optimization Passes
 
-The engine, move generator, game loop, and API were tuned across **five iterative passes** guided by [BlazingFastDotnet](https://github.com/EgorBo/BlazingFastDotnet) principles: **100% safe C#** (zero `unsafe` blocks), **0 B allocations** on every search and move-generation hot path, and **strict BenchmarkDotNet verification** across multiple suites before keeping any change.
+The engine, move generator, game loop, and API were tuned across **six iterative passes** guided by [BlazingFastDotnet](https://github.com/EgorBo/BlazingFastDotnet) principles: **100% safe C#** (zero `unsafe` blocks), **0 B allocations** on every search and move-generation hot path, and **strict BenchmarkDotNet verification** across multiple suites before keeping any change.
 
 | Pass | Model | Primary Target | Headline Result |
 | --- | --- | --- | --- |
@@ -214,6 +214,7 @@ The engine, move generator, game loop, and API were tuned across **five iterativ
 | **Pass 3** | Gemini 4 Neon | Code review, `Quiesce` capture generator, `Evaluator` | Search D4 Kiwipete `5.414 ms -> 3.560 ms` (-34.2% further), D5 Startpos `1.129 ms -> 0.887 ms` (-21.4% further) |
 | **Pass 4** | Gemini 4 Neon | `IsSquareAttacked`, `SliderAttacks`, `Board`, `Negamax` loop | `Perft(3)` `-> 2.105 ms`, Legal movegen `-> 902.2 ns`, Search D4 `-> 3.074 ms` (2.11x), D5 `-> 0.673 ms` (2.04x) |
 | **Pass 5** | Gemini 4 Neon | `localsinit` elimination, flat move stacks, TT-move-first | `Perft(3)` `-> 1.863 ms` (**3.21x vs Naive**, 52.5M nps), Legal movegen `-> 843.2 ns` (**3.06x**), Search D4 `-> 2.892 ms` (**2.25x**), D5 `-> 0.647 ms` (**2.12x**), Middlegame `-9.0%`, Endgame `-10.9%` |
+| **Pass 6** | DeepSeek V4.1 Flash | `BuiltInEnginePlayer` killer-move ordering | Search D5 Startpos `644.9 us -> 517.8 us` (-19.7%), D4 Middlegame `1.502 ms -> 1.404 ms` (-6.5%), D5 Endgame `253.7 us -> 237.4 us` (-6.4%), Kiwipete neutral; `Perft(3)` unchanged (`1.829 ms`) |
 
 ### Pass 1 — Board & MoveGenerator hot paths (Gemini 4 Neon)
 - **3-XOR move application:** Replaced separate `RemovePiece` + `PutPiece` helper calls in `Board.MakeMove` and `UnmakeMove` with a single `fromTo = fromBit | toBit` XOR across the piece bitboard, side occupancy, and combined occupancy.
@@ -246,10 +247,27 @@ The engine, move generator, game loop, and API were tuned across **five iterativ
 - **Stockfish-style flat L1-resident move/score stacks:** Replaced `stackalloc` buffers in `Negamax` (1,024 B) and `Quiesce` (768 B) with flat `_moveStack` / `_scoreStack` arrays sliced by `moveStart` across plies. Early returns (`depth <= 0`, TT cutoffs, repetitions, `standPat >= beta`, `captureCount == 0`, TT-move cutoffs) now write zero bytes instead of zero-filling ~1 KiB per node, keeping active plies tightly packed in L1d.
 - **TT-move-first before full move generation:** Added an exact `MoveGenerator.IsPseudoLegal` verifier (collision-safe against 64-bit Zobrist collisions, backed by 8 new parity tests) so `Negamax` tries the cached TT best move *before* calling `GeneratePseudoLegalMoves`. Cut-nodes that fail high on the TT move (~85% of cut-nodes) return immediately without generating or scoring the remaining ~35–45 moves. Verified across four chess phases: Kiwipete D4 `-7.1%` (`2.892 ms`), Startpos D5 `-6.2%` (`646.5 us`), closed Middlegame D4 `-9.0%` (`1.541 ms`), and rook/pawn Endgame D5 `-10.9%` (`253.9 us`).
 
+### Pass 6 — Killer-move ordering in `Negamax` (DeepSeek V4.1 Flash)
+- **Problem:** `Negamax` ordered the TT move, MVV-LVA captures, and promotions, but tried all remaining quiet moves in raw move-generation order. In quiet positions, TT misses repeatedly searched poor quiet moves first, inflating the node count.
+- **Killer slots per ply:** `BuiltInEnginePlayer` now keeps two quiet moves per ply that most recently caused a beta cutoff (`_killers[MaxPly * 2]`), shifting the previous killer into slot 2 on a new cutoff. Matching was folded into the existing `Negamax` capture-partition loop (no second pass, no O(n²) quiet sort), scoring killer 1/2 at `60_000`/`50_000` — below captures (`100_000+`) and promotions (`90_000`) but above unsorted quiets. `ResetTranspositionTable()` clears the killer table with the TT so benchmarks and new games start from a clean state.
+- **Measured in the same session** (15 iterations, 0 B allocated; Pass 5 baseline rerun immediately before the change to control run-to-run CPU variance):
+
+| Workload | Pass 5 same-session baseline | Pass 6 | Gain |
+| --- | ---: | ---: | ---: |
+| Search depth 4 — Kiwipete | 2.818 ms | 2.825 ms | +0.2% (neutral) |
+| Search depth 5 — Startpos | 644.9 us | **517.8 us** | **-19.7% (1.25x)** |
+| Search depth 4 — Middlegame | 1.502 ms | **1.404 ms** | **-6.5% (1.07x)** |
+| Search depth 5 — Endgame | 253.7 us | **237.4 us** | **-6.4% (1.07x)** |
+
+Tactical Kiwipete is capture-dominated, where MVV-LVA already orders most cuts and the extra killer comparisons are neutral; quiet opening/middlegame/endgame positions benefit strongly. Move generation was unchanged (`LegalMoveCount_Bitboard` ~837 ns, `Perft(3)` ~1.829 ms) and all 179 tests pass, including two new black-promotion and black-en-passant pseudo-legal move tests.
+
 ### What BenchmarkDotNet caught and reverted
 - **Full SWAR pawn unrolling in `MoveGenerator` (Pass 1):** Slowed `Perft(3)` by **+10%** (`2.33 ms -> 2.57 ms`) because the larger method exceeded RyuJIT's inlining budget and increased L1i cache pressure — reverted.
 - **Incremental eval inside `Board.MakeMove` (Pass 2):** Slowed `Perft(3)` by **+15%** because move-generation-only callers paid for evaluation — moved incremental tracking into `BuiltInEnginePlayer` instead.
 - **Bitwise `offset | sq` indexing in `Evaluator` (Pass 4):** Regressed `Evaluate` by **~1 ns** (`18.96 ns -> 19.84 ns`) because RyuJIT folds `offset + sq` into x86 indexed addressing (`[base + idx*4]`) better than bitwise `|` — reverted back to `+`.
+- **Bitboard-shift full pawn generation (Pass 6):** Replacing the per-pawn push/capture loop with shift-expanded destination bitboards was neutral/slightly negative: legal movegen `836.9 ns -> 837.3 ns`, `Perft(3)` `1.829 ms -> 1.824 ms` (within noise), and search moved +0.1%/-0.6%/+0.7%/+2.3% across the four phases. The existing per-pawn loop is smaller and already JIT-friendly — reverted.
+- **History heuristic first-quiet pick (Pass 6):** Adding a per-side history table and promoting the highest-history quiet move regressed every search phase versus killer-only (Kiwipete +6.4%, Startpos +12.8%, Middlegame +12.7%, Endgame +8.7%) because the extra per-node linear scan outweighed better ordering — reverted.
+- **`UndoState` 24 → 16 byte packing (Pass 6):** Narrowing `EnPassantSquare`/`HalfmoveClock` to `short`/`ushort` gave no measurable gain (`Perft(3)` +0.5%, search mixed within noise) and introduced range-truncation risk — reverted to plain `int` fields.
 
 ## Running locally
 
@@ -277,7 +295,7 @@ VITE_API_URL=http://localhost:5125 npm --prefix frontend run dev -- --host 0.0.0
 ### Tests and benchmarks
 
 ```bash
-# Full .NET test suite (177 tests, ~2 s)
+# Full .NET test suite (179 tests, ~2 s)
 dotnet test -c Release
 
 # Frontend typecheck and Vitest suite (16 tests)
@@ -314,7 +332,7 @@ Uses local SQLite (`chessarena.db`) by default; set `ConnectionStrings__Postgres
 - [x] Chess engine (`ChessArena.Domain`): 2-byte `Move`, hybrid bitboard+mailbox `Board` and FEN, precomputed Lazy/`PEXT`/Plain/Fancy Magic attacks, zero-alloc `MoveGenerator`, `MakeMove`/`UnmakeMove`, `Perft` (Startpos D5 and Kiwipete D4), incremental Zobrist, SAN notation, FIDE `GameRules`, `Evaluator`, `IMoveProvider`, `BuiltInEnginePlayer`
 - [x] Application layer (`ChessArena.Application`): `TimeControl`, `EloCalculator`, `GameSession` (monotonic clocks, `BoardLock`, live controls, Observer events), `HumanMoveProvider` handshake, `MoveProviderFactory`, bounded `MatchQueue`, `MatchmakingService`, LINQ `LeaderboardService`
 - [x] Infrastructure layer (`ChessArena.Infrastructure`): EF Core PostgreSQL/SQLite (`Entities`, `AppDbContext`, `MatchRepository` idempotent atomic Elo and unrated rules), `UciProtocol`, hardened Docker `UciDockerBotPlayer`, `PastedBotBuilder`
-- [x] API and real-time layer (`ChessArena.Api`): Minimal API REST endpoints, `AuthService`, SignalR `GameHub`, `ActiveMatchRegistry`, `MatchWorker`, `InviteExpiryWorker`, `GlobalExceptionHandler`, Serilog (177/177 passing)
+- [x] API and real-time layer (`ChessArena.Api`): Minimal API REST endpoints, `AuthService`, SignalR `GameHub`, `ActiveMatchRegistry`, `MatchWorker`, `InviteExpiryWorker`, `GlobalExceptionHandler`, Serilog (179/179 passing)
 - [x] Frontend: Svelte 5 and `chessground` live board, lobby, bot code editor, invite links, matchmaking, leaderboard (16/16 passing)
 - [x] Benchmarks: hardware vs. microcoded `PEXT`, Naive vs. Bitboard MoveGen (15-iteration CI), `lock+Queue` vs. `Channel` under load
 

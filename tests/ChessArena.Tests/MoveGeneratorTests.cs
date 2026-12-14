@@ -54,6 +54,54 @@ public class MoveGeneratorTests
     }
 
     [Fact]
+    public void GeneratePseudoLegalMoves_BlackPawnPromotions()
+    {
+        // b2 can promote on b1 or capture the rook on c1 (4 + 4); a2 promotes on a1 (4).
+        var board = Board.FromFen("8/8/8/8/8/8/pp6/2R1K2k b - - 0 1");
+        Span<Move> moves = stackalloc Move[256];
+        int count = MoveGenerator.GeneratePseudoLegalMoves(board, moves);
+
+        int pawnMoves = 0;
+        int promoCaptures = 0;
+        for (int i = 0; i < count; i++)
+        {
+            Move m = moves[i];
+            if (m.From != (int)Square.A2 && m.From != (int)Square.B2)
+                continue;
+            pawnMoves++;
+            Assert.True(m.IsPromotion);
+            if (m.IsCapture)
+                promoCaptures++;
+        }
+
+        Assert.Equal(12, pawnMoves);
+        Assert.Equal(4, promoCaptures);
+    }
+
+    [Fact]
+    public void GeneratePseudoLegalMoves_BlackEnPassant()
+    {
+        var board = Board.FromFen("4k3/8/8/8/3pP3/8/8/4K3 b - e3 0 1");
+        Span<Move> moves = stackalloc Move[256];
+        int count = MoveGenerator.GeneratePseudoLegalMoves(board, moves);
+
+        bool foundEp = false;
+        bool foundPush = false;
+        for (int i = 0; i < count; i++)
+        {
+            Move m = moves[i];
+            if (m.From != (int)Square.D4)
+                continue;
+            if (m.Flags == MoveFlags.EnPassant && m.To == (int)Square.E3)
+                foundEp = true;
+            if (m.Flags == MoveFlags.Quiet && m.To == (int)Square.D3)
+                foundPush = true;
+        }
+        Assert.True(foundEp);
+        Assert.True(foundPush);
+    }
+
+    [Fact]
     public void StartPosMoveGenerator()
     {
         var board = Board.FromFen();
