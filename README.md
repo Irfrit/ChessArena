@@ -175,27 +175,29 @@ The two machines below run different CPUs and OSes (Linux vs. Windows 11), so ra
 | Legal move generation (1 position) | 2,580.3 ns +/- 8.9 ns | 1,374.0 ns | **976.2 ns +/- 3.1 ns** | **2.64x faster** | **-29.0% (1.41x)** | 0 B |
 | `Perft(3)` (97,862 nodes) | 5.989 ms +/- 0.015 ms | 3.248 ms | **2.208 ms +/- 0.006 ms** | **2.71x faster** | **-32.0% (1.47x)** | 0 B |
 
-Tuned with [BlazingFastDotnet](https://github.com/EgorBo/BlazingFastDotnet) and Gemini Neon (100% safe C#, zero `unsafe`, verified step-by-step against BenchmarkDotNet):
+Tuned with [BlazingFastDotnet](https://github.com/EgorBo/BlazingFastDotnet) and Gemini 4 Neon (Pass 1 — 100% safe C#, zero `unsafe`, verified step-by-step against BenchmarkDotNet):
 - Replaced `RemovePiece` and `PutPiece` in `Board.MakeMove` and `UnmakeMove` with a 3-XOR `fromTo` fast path, cached array references and `Hash` in locals, skipped dead Zobrist lookups in `UnmakeMove`, skipped unchanged castling Zobrist loads, and replaced `/ 6`, `% 6`, and `% 8` with compare/mask operations.
 - Cached `ref int count` in a local register and split quiet and capture bitboards in `MoveGenerator.AddMoves`; replaced signed `sq / 8` with `sq >> 3` and sliced `board.Bitboards.AsSpan(offset, 6)` in `IsSquareAttacked`.
 - Tested and reverted full White/Black SWAR pawn unrolling after `Perft(3)` slowed down by 10% (from 2.33 ms to 2.57 ms) because the larger method exceeded RyuJIT's inlining budget and increased L1i cache pressure.
 
-### 3. Engine search: incremental evaluation (Zen 3, 15 iterations)
+### 3. Engine search: incremental evaluation & capture-only quiescence (Zen 3, 15 iterations)
 
 [`EngineBenchmarks`](benchmarks/ChessArena.Benchmarks/EngineBenchmarks.cs) measures the leaf evaluator and fixed-depth searches. Each search clears the transposition table first, so a warm table cannot mask evaluation cost.
 
-| Workload | Before | After | Gain | Allocated |
-| --- | ---: | ---: | ---: | ---: |
-| `Evaluate` — Kiwipete | 22.45 ns | **18.96 ns** | **-15.5% (1.18x)** | 0 B |
-| `Evaluate` — dense middlegame | 22.18 ns | **18.72 ns** | **-15.6% (1.18x)** | 0 B |
-| Search depth 4 — Kiwipete | 6.499 ms | **3.560 ms** | **-45.2% (1.83x)** | 0 B |
-| Search depth 5 — Startpos | 1.373 ms | **0.887 ms** | **-35.4% (1.55x)** | 0 B |
+| Workload | Baseline | Pass 2 (DeepSeek V4.1 Flash) | Pass 3 (Gemini 4 Neon) | Total Gain | Allocated |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `Evaluate` — Kiwipete | 22.45 ns | 19.41 ns (-13.5%) | **18.96 ns** | **-15.5% (1.18x)** | 0 B |
+| `Evaluate` — dense middlegame | 22.18 ns | 19.45 ns (-12.3%) | **18.72 ns** | **-15.6% (1.18x)** | 0 B |
+| Search depth 4 — Kiwipete | 6.499 ms | 5.414 ms (-16.7%) | **3.560 ms** | **-45.2% (1.83x)** | 0 B |
+| Search depth 5 — Startpos | 1.373 ms | 1.129 ms (-17.8%) | **0.887 ms** | **-35.4% (1.55x)** | 0 B |
 
-Changes, measured step by step:
-- Flattened the jagged `int[][]` piece-square tables into a single `int[12 * 64]` precombined `material + PST` table with Black entries pre-negated (`SignedValues`). `Evaluate` is one table load per piece and `SignedValue` is branchless.
-- Moved evaluation into the search: `Evaluator.WhiteScore` seeds a running score once, `Evaluator.MoveDelta` applies the exact delta for each make/unmake, and quiescence reads it directly. Leaves are O(1) instead of O(pieces), while perft-style make/unmake stays free of evaluation work, so `Perft(3)` remains ~2.21 ms.
-- Added a dedicated capture/promotion-only generator (`MoveGenerator.GeneratePseudoLegalCaptures`) for `Quiesce`, eliminating quiet move generation, compaction, and castling `IsSquareAttacked` checks in leaf nodes.
-- Repacked `TtEntry` from 24 to 16 bytes (4 MiB table instead of 6 MiB) and replaced `% 6` with compare/subtract in `ScoreMove`.
+Tuned with [BlazingFastDotnet](https://github.com/EgorBo/BlazingFastDotnet) across two follow-up passes (100% safe C#, zero `unsafe`, verified against BenchmarkDotNet):
+- **Pass 2 (DeepSeek V4.1 Flash):**
+  - *Engine:* flattened jagged `int[][]` PSTs into precombined `material + PST` tables, moved evaluation into the search (`Evaluator.WhiteScore` + incremental `Evaluator.MoveDelta` per make/unmake so leaves read O(1) while `Perft(3)` stays ~2.21 ms), repacked `TtEntry` from 24 to 16 bytes (4 MiB instead of 6 MiB), and replaced `% 6` with compare/subtract in `ScoreMove`.
+  - *API & game loop:* switched to `WebApplication.CreateSlimBuilder`, added source-generated JSON (`AppJsonContext`) and typed wire payloads for HTTP + SignalR, enabled `MapStaticAssets`, raised default `Microsoft.AspNetCore` logging to `Warning`, merged `GameSession` legal-move generation + `BoardLock`-protected end-of-game status, replaced per-turn history `ToArray()` with a flat buffer, and cached 64 UCI square strings.
+- **Pass 3 (Gemini 4 Neon — review + hot-path pass):**
+  - *Engine:* added a dedicated capture/promotion-only generator (`MoveGenerator.GeneratePseudoLegalCaptures`) with fixed-size `stackalloc` buffers for `Quiesce`—eliminating quiet move generation, compaction, and castling `IsSquareAttacked` checks in leaf nodes (another -34.2% on Kiwipete D4 and -21.4% on Startpos D5)—and collapsed `WhiteValues`/`BlackValues` into a single `int[12 * 64]` `SignedValues` table for branchless `SignedValue`.
+  - *Review fixes:* renamed the suffixless SAN helper to `SanNotation.FormatWithoutSuffix`, ordered Serilog's `Microsoft.AspNetCore` override before `ReadFrom.Configuration`, and added Black-to-move `MoveDelta` and capture-generator parity tests.
 
 ### 4. Queue concurrency: `lock + Queue<T>` vs. `Channel<T>` (Zen 3)
 

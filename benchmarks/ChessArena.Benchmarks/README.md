@@ -97,12 +97,12 @@ LaunchCount=1  WarmupCount=5
 
 Each search calls `ResetTranspositionTable()` inside the benchmark body so every invocation searches from scratch instead of replaying a warm table (note: the 4 MiB `Array.Clear` is therefore included in the search timing).
 
-| Method                 | Before        | After (Mean) | Gain              | Allocated |
-| ---------------------- | ------------: | -----------: | ----------------: | --------: |
-| Evaluate_Kiwipete      |     22.45 ns  |    18.96 ns  | -15.5% (1.18x)    |         - |
-| Evaluate_Middlegame    |     22.18 ns  |    18.72 ns  | -15.6% (1.18x)    |         - |
-| Search_Depth4_Kiwipete |  6,498,987 ns | 3,560,320 ns | -45.2% (1.83x)    |         - |
-| Search_Depth5_StartPos |  1,373,201 ns |   887,108 ns | -35.4% (1.55x)    |         - |
+| Method                 | Baseline      | Pass 2 (DeepSeek V4.1 Flash) | Pass 3 (Gemini 4 Neon) | Total Gain        | Allocated |
+| ---------------------- | ------------: | ---------------------------: | ---------------------: | ----------------: | --------: |
+| Evaluate_Kiwipete      |     22.45 ns  |                    19.41 ns  |              18.96 ns  | -15.5% (1.18x)    |         - |
+| Evaluate_Middlegame    |     22.18 ns  |                    19.45 ns  |              18.72 ns  | -15.6% (1.18x)    |         - |
+| Search_Depth4_Kiwipete |  6,498,987 ns |                 5,414,526 ns |           3,560,320 ns | -45.2% (1.83x)    |         - |
+| Search_Depth5_StartPos |  1,373,201 ns |                 1,128,527 ns |             887,108 ns | -35.4% (1.55x)    |         - |
 
 `Evaluator.Evaluate` is the public O(pieces) reference using a single flat `int[12 * 64]` signed table; the engine itself reads an O(1) running score (`WhiteScore` seeded once, `MoveDelta` per make/unmake) and quiescence uses a dedicated capture/promotion-only move generator (`GeneratePseudoLegalCaptures`), skipping quiet moves and castling attack checks at leaf nodes.
 
