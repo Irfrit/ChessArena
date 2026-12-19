@@ -33,6 +33,7 @@ builder.Services.AddSingleton<IUciBotFactory, DockerUciBotFactory>();
 builder.Services.AddSingleton<IMoveProviderFactory, MoveProviderFactory>();
 builder.Services.AddSingleton<AuthService>();
 builder.Services.AddSingleton<ActiveMatchRegistry>();
+builder.Services.AddSingleton<PositionEvalService>();
 builder.Services.AddScoped<MatchRepository>();
 builder.Services.AddHostedService<MatchWorker>();
 builder.Services.AddSingleton<MatchmakingService>();
@@ -680,6 +681,100 @@ app.MapPost(
 );
 
 app.MapGet(
+    "/api/eval",
+    async (string? fen, int? depth, PositionEvalService evalService, CancellationToken ct) =>
+    {
+        if (string.IsNullOrWhiteSpace(fen))
+            throw new ArgumentException("Query parameter 'fen' is required.");
+        var result = await evalService.EvaluateAsync(fen, depth ?? 5, ct);
+        return Results.Ok(result);
+    }
+);
+
+app.MapGet(
+    "/api/matches",
+    async (
+        string? category,
+        Guid? playerId,
+        string? search,
+        int? limit,
+        AppDbContext db,
+        CancellationToken ct
+    ) =>
+    {
+        int take = Math.Clamp(limit ?? 30, 1, 100);
+        IQueryable<MatchEntity> query = db
+            .Matches.AsNoTracking()
+            .Where(m => m.State == MatchLifecycleState.Completed);
+
+        if (!string.IsNullOrWhiteSpace(category))
+        {
+            if (!Enum.TryParse<TimeControlCategory>(category, ignoreCase: true, out var cat))
+                throw new ArgumentException($"Invalid category '{category}'.");
+            query = query.Where(m => m.Category == cat);
+        }
+
+        if (playerId is Guid pid)
+            query = query.Where(m => m.WhitePlayerId == pid || m.BlackPlayerId == pid);
+
+        var rows = await query
+            .Select(m => new
+            {
+                m.Id,
+                m.WhitePlayerId,
+                m.BlackPlayerId,
+                m.Category,
+                m.Outcome,
+                m.IsRanked,
+                m.InitialSecond,
+                m.IncrementSeconds,
+                MoveCount = m.Moves.Count,
+                m.CreatedAt,
+                m.CompletedAt,
+            })
+            .ToListAsync(ct);
+
+        var playerIds = rows
+            .SelectMany(r => new[] { r.WhitePlayerId, r.BlackPlayerId })
+            .Distinct()
+            .ToList();
+
+        var names = await db
+            .Players.AsNoTracking()
+            .Where(p => playerIds.Contains(p.Id))
+            .ToDictionaryAsync(p => p.Id, p => p.Name, ct);
+
+        IEnumerable<MatchHistoryItem> items = rows
+            .OrderByDescending(r => r.CompletedAt ?? r.CreatedAt)
+            .Select(r => new MatchHistoryItem(
+                r.Id,
+                r.WhitePlayerId,
+                r.BlackPlayerId,
+                names.GetValueOrDefault(r.WhitePlayerId, "White"),
+                names.GetValueOrDefault(r.BlackPlayerId, "Black"),
+                r.Category.ToString(),
+                r.Outcome.ToString(),
+                r.IsRanked,
+                r.InitialSecond,
+                r.IncrementSeconds,
+                r.MoveCount,
+                r.CompletedAt ?? r.CreatedAt
+            ));
+
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            string q = search.Trim();
+            items = items.Where(i =>
+                i.WhiteName.Contains(q, StringComparison.OrdinalIgnoreCase)
+                || i.BlackName.Contains(q, StringComparison.OrdinalIgnoreCase)
+            );
+        }
+
+        return Results.Ok(items.Take(take).ToList());
+    }
+);
+
+app.MapGet(
     "/api/matches/{id:guid}",
     async (Guid id, AppDbContext db, CancellationToken ct) =>
     {
@@ -700,10 +795,12 @@ app.MapGet(
             .Select(m => new Move(m.RawMove))
             .ToList();
         var replay = Board.FromFen();
+        var fens = new List<string>(orderedMoves.Count + 1) { replay.ToFen() };
         foreach (var mv in orderedMoves)
         {
             if (!replay.MakeMove(mv, out _))
                 break;
+            fens.Add(replay.ToFen());
         }
         return Results.Ok(
             new
@@ -723,6 +820,7 @@ app.MapGet(
                 Moves = orderedMoves.Select(m => UciProtocol.ToUci(m)).ToList(),
                 MovesSan = SanNotation.FormatGame(orderedMoves),
                 Fen = replay.ToFen(),
+                Fens = fens,
             }
         );
     }

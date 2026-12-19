@@ -3,6 +3,7 @@
   import type { HubConnection } from '@microsoft/signalr';
   import type { Color, Key } from 'chessground/types';
   import ChessBoard from './lib/ChessBoard.svelte';
+  import EvalBar from './lib/EvalBar.svelte';
   import { playMoveSound, playSanSound, speakGameStarted } from './lib/sounds';
   import { formatSecs, parseClockSecs, tickingRemaining } from './lib/clocks';
   import {
@@ -12,8 +13,10 @@
     cancelMatchmaking,
     createInvite,
     enqueueMatchmaking,
+    evaluatePosition,
     getLeaderboard,
     getLiveMatches,
+    getMatchHistory,
     getMatchSummary,
     getPlayers,
     joinInvite,
@@ -24,9 +27,11 @@
     type AuthSession,
     type LeaderboardEntryDto,
     type LiveMatchSnapshot,
+    type MatchHistoryItemDto,
     type MatchSummaryDto,
     type MovePlayedPayload,
     type PlayerDto,
+    type PositionEvalDto,
     type TimeControlCategory,
   } from './lib/api';
 
@@ -42,9 +47,24 @@
   ];
   const CATEGORIES: TimeControlCategory[] = ['Bullet', 'Blitz', 'Rapid', 'Classical'];
 
-  // Views: home (play/launcher, leaderboard, live, bots) vs a single match.
+  // Views: home (play/launcher, leaderboard, live, history, bots) vs a single match.
   let view = $state<'home' | 'match'>('home');
-  let homeTab = $state<'play' | 'leaderboard' | 'live' | 'bots'>('play');
+  let homeTab = $state<'play' | 'leaderboard' | 'live' | 'history' | 'bots'>('play');
+
+  // Finished match history filters & list
+  let historyMatches = $state<MatchHistoryItemDto[]>([]);
+  let historyLoading = $state(false);
+  let historyScope = $state<'all' | 'mine'>('all');
+  let historyCategory = $state<TimeControlCategory | ''>('');
+  let historySearch = $state('');
+
+  // Finished match replay & spectator/review eval bar state
+  let replayFens = $state<string[]>([]);
+  let replayPly = $state<number | null>(null);
+  let boardFlipped = $state(false);
+  let evalData = $state<PositionEvalDto | null>(null);
+  let evalLoading = $state(false);
+  const evalCache = new Map<string, PositionEvalDto>();
 
   // Auth state: a real account, or a guest session (temp player, unrated games only)
   let auth = $state<AuthSession | null>(null);
@@ -251,6 +271,106 @@
   let hub: HubConnection | null = null;
 
   let isLiveMatch = $derived(statusText.startsWith('Live') && bothReady);
+  let isFinishedMatch = $derived(statusText.startsWith('Finished'));
+  let isReviewing = $derived(isFinishedMatch && replayFens.length > 0);
+  let boardOrientation = $derived<Color>(
+    boardFlipped ? (orientation === 'white' ? 'black' : 'white') : orientation
+  );
+  let displayedFen = $derived(
+    isReviewing && replayPly !== null ? (replayFens[replayPly] ?? fen) : fen
+  );
+  let displayedLastMove = $derived.by<[Key, Key] | undefined>(() => {
+    if (!isReviewing || replayPly === null) return lastMove;
+    if (replayPly <= 0) return undefined;
+    const uci = moves[replayPly - 1];
+    return uci && uci.length >= 4 ? [uci.slice(0, 2) as Key, uci.slice(2, 4) as Key] : undefined;
+  });
+  // Never show the engine eval bar to an active player during a live game.
+  let showEvalBar = $derived(
+    view === 'match' && activeMatchId !== null && (isFinishedMatch || myColor === 'none')
+  );
+
+  async function loadHistory() {
+    historyLoading = true;
+    try {
+      historyMatches = await getMatchHistory({
+        category: historyCategory,
+        playerId: historyScope === 'mine' && session ? session.id : undefined,
+        search: historySearch,
+        limit: 40,
+      });
+    } catch (err) {
+      errorMsg = err instanceof Error ? err.message : String(err);
+    } finally {
+      historyLoading = false;
+    }
+  }
+
+  function stepReplay(ply: number) {
+    if (!isReviewing) return;
+    replayPly = Math.max(0, Math.min(replayFens.length - 1, ply));
+  }
+
+  function handleWindowKeydown(e: KeyboardEvent) {
+    if (view !== 'match' || !isReviewing) return;
+    const tag = (e.target as HTMLElement | null)?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    const cur = replayPly ?? replayFens.length - 1;
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      stepReplay(cur - 1);
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      stepReplay(cur + 1);
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      stepReplay(0);
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      stepReplay(replayFens.length - 1);
+    }
+  }
+
+  $effect(() => {
+    if (view === 'home' && homeTab === 'history') {
+      // Track reactive filter dependencies so changes automatically refresh.
+      void historyScope;
+      void historyCategory;
+      void historySearch;
+      void session?.id;
+      void loadHistory();
+    }
+  });
+
+  $effect(() => {
+    if (!showEvalBar || !displayedFen) {
+      evalData = null;
+      evalLoading = false;
+      return;
+    }
+    const targetFen = displayedFen;
+    const cached = evalCache.get(targetFen);
+    if (cached) {
+      evalData = cached;
+      evalLoading = false;
+      return;
+    }
+    const ac = new AbortController();
+    evalLoading = true;
+    evaluatePosition(targetFen, 5, ac.signal)
+      .then((res) => {
+        if (ac.signal.aborted) return;
+        if (evalCache.size >= 512) evalCache.clear();
+        evalCache.set(targetFen, res);
+        evalData = res;
+        evalLoading = false;
+      })
+      .catch(() => {
+        if (!ac.signal.aborted) evalLoading = false;
+      });
+    return () => ac.abort();
+  });
+
   let opponentIsBot = $derived.by(() => {
     const oppId = myColor === 'white' ? activeBlackId : myColor === 'black' ? activeWhiteId : null;
     return oppId ? (players.find((p) => p.id === oppId)?.isbot ?? false) : false;
@@ -819,6 +939,10 @@
         drawOfferBy = null;
         takebackBy = null;
         confirmAction = null;
+        replayFens = [];
+        replayPly = null;
+        boardFlipped = false;
+        evalData = null;
         statusText = 'Loading match…';
       }
       const url = new URL(window.location.href);
@@ -840,6 +964,8 @@
             statusText = `Finished: ${summary.outcome}`;
             moves = summary.moves ?? [];
             sans = summary.movesSan ?? [];
+            replayFens = summary.fens ?? [];
+            replayPly = replayFens.length > 0 ? replayFens.length - 1 : null;
             if (summary.fen) fen = summary.fen;
             // Final remainders aren't persisted yet — show the starting clocks rather than a stale default.
             whiteSecs = summary.initialSecond;
@@ -1105,6 +1231,15 @@
       if (soundOn) playMoveSound('end');
       void refreshAll();
       void loadElos(false); // refresh current Elos so +/- deltas vs baseline render
+      // Fetch persisted FENs so the player/spectator can immediately scrub through the finished game.
+      const finishedId = ev.matchId;
+      void getMatchSummary(finishedId)
+        .then((summary) => {
+          if (activeMatchId !== finishedId || !summary.fens?.length) return;
+          replayFens = summary.fens;
+          replayPly = summary.fens.length - 1;
+        })
+        .catch(() => {});
     });
 
     hub.onreconnecting(() => {
@@ -1168,6 +1303,8 @@
   });
 </script>
 
+<svelte:window onkeydown={handleWindowKeydown} />
+
 <header class="topbar">
   <button class="brand" onclick={() => void goHome()} title="Go to home">
     <h1>ChessArena</h1>
@@ -1209,6 +1346,7 @@
     <button class:active={homeTab === 'play'} onclick={() => (homeTab = 'play')}>Play</button>
     <button class:active={homeTab === 'leaderboard'} onclick={() => (homeTab = 'leaderboard')}>Leaderboard</button>
     <button class:active={homeTab === 'live'} onclick={() => (homeTab = 'live')}>Live Matches</button>
+    <button class:active={homeTab === 'history'} onclick={() => (homeTab = 'history')}>History</button>
     <button class:active={homeTab === 'bots'} onclick={() => (homeTab = 'bots')}>Bots</button>
   </nav>
 
@@ -1396,6 +1534,65 @@
           </div>
         {/if}
       </section>
+    {:else if homeTab === 'history'}
+      <section class="panel wide">
+        <div class="row-between">
+          <h2>Match History</h2>
+          <button onclick={() => void loadHistory()} disabled={historyLoading}>
+            {historyLoading ? 'Loading…' : 'Refresh'}
+          </button>
+        </div>
+        <div class="history-filters">
+          <div class="row-actions">
+            <button
+              class:primary={historyScope === 'all'}
+              onclick={() => (historyScope = 'all')}
+            >
+              All Matches
+            </button>
+            {#if session}
+              <button
+                class:primary={historyScope === 'mine'}
+                onclick={() => (historyScope = 'mine')}
+              >
+                My Games ({session.name})
+              </button>
+            {/if}
+          </div>
+          <div class="history-filter-row">
+            <select bind:value={historyCategory} aria-label="Filter by category">
+              <option value="">All categories</option>
+              {#each CATEGORIES as cat}
+                <option value={cat}>{cat}</option>
+              {/each}
+            </select>
+            <input
+              type="search"
+              placeholder="Filter by player name…"
+              bind:value={historySearch}
+            />
+          </div>
+        </div>
+        {#if historyLoading && historyMatches.length === 0}
+          <p class="muted">Loading finished matches…</p>
+        {:else if historyMatches.length === 0}
+          <p class="muted">No completed matches match these filters yet.</p>
+        {:else}
+          <div class="stack">
+            {#each historyMatches as m}
+              <button class="live-card" onclick={() => void joinOrSpectate(m.id)}>
+                <div>
+                  <strong>{m.whiteName} vs {m.blackName}</strong>
+                  <div class="muted">
+                    {m.category} · {m.moveCount} plies · {m.isRanked ? 'Ranked' : 'Unrated'}
+                  </div>
+                </div>
+                <span class="pill">{m.outcome}</span>
+              </button>
+            {/each}
+          </div>
+        {/if}
+      </section>
     {:else}
       <section class="panel wide">
         <div class="row-between">
@@ -1427,27 +1624,32 @@
   <main class="match-layout">
     <section class="board-col">
       <div class="clock-bar">
-        <span>{orientation === 'white' ? activeBlackName : activeWhiteName}{#if (orientation === 'white' ? -materialDiff : materialDiff) > 0}<span class="material">+{orientation === 'white' ? -materialDiff : materialDiff}</span>{/if}</span>
-        <span class="clock" class:active-turn={topIsTurn} class:low-time={topLow}>{orientation === 'white' ? blackClockDisplay : whiteClockDisplay}</span>
+        <span>{boardOrientation === 'white' ? activeBlackName : activeWhiteName}{#if (boardOrientation === 'white' ? -materialDiff : materialDiff) > 0}<span class="material">+{boardOrientation === 'white' ? -materialDiff : materialDiff}</span>{/if}</span>
+        <span class="clock" class:active-turn={topIsTurn} class:low-time={topLow}>{boardOrientation === 'white' ? blackClockDisplay : whiteClockDisplay}</span>
       </div>
 
-      {#key `${activeMatchId}-${myColor}`}
-        <ChessBoard
-          {fen}
-          {lastMove}
-          {orientation}
-          {turnColor}
-          {myColor}
-          {legalDests}
-          {inCheck}
-          ready={bothReady}
-          onMove={handleHumanMove}
-        />
-      {/key}
+      <div class="board-stage">
+        {#if showEvalBar}
+          <EvalBar {evalData} loading={evalLoading} orientation={boardOrientation} />
+        {/if}
+        {#key `${activeMatchId}-${myColor}`}
+          <ChessBoard
+            fen={displayedFen}
+            lastMove={displayedLastMove}
+            orientation={boardOrientation}
+            {turnColor}
+            myColor={isReviewing ? 'none' : myColor}
+            legalDests={isReviewing ? {} : legalDests}
+            inCheck={isReviewing ? false : inCheck}
+            ready={bothReady}
+            onMove={handleHumanMove}
+          />
+        {/key}
+      </div>
 
       <div class="clock-bar">
-        <span>{orientation === 'white' ? activeWhiteName : activeBlackName}{#if (orientation === 'white' ? materialDiff : -materialDiff) > 0}<span class="material">+{orientation === 'white' ? materialDiff : -materialDiff}</span>{/if}</span>
-        <span class="clock" class:active-turn={bottomIsTurn} class:low-time={bottomLow}>{orientation === 'white' ? whiteClockDisplay : blackClockDisplay}</span>
+        <span>{boardOrientation === 'white' ? activeWhiteName : activeBlackName}{#if (boardOrientation === 'white' ? materialDiff : -materialDiff) > 0}<span class="material">+{boardOrientation === 'white' ? materialDiff : -materialDiff}</span>{/if}</span>
+        <span class="clock" class:active-turn={bottomIsTurn} class:low-time={bottomLow}>{boardOrientation === 'white' ? whiteClockDisplay : blackClockDisplay}</span>
       </div>
     </section>
 
@@ -1562,17 +1764,45 @@
         </div>
       {/if}
       <div class="row-actions">
-        {#if activeMatchId}
+        {#if activeMatchId && !isFinishedMatch}
           <button onclick={copyInviteLink}>
             {inviteCopied ? '✓ Copied!' : 'Copy Invite Link'}
           </button>
         {/if}
+        {#if isFinishedMatch || myColor === 'none'}
+          <button onclick={() => (boardFlipped = !boardFlipped)}>Flip Board</button>
+        {/if}
         <button onclick={() => void goHome()}>← Home</button>
       </div>
 
+      {#if showEvalBar && evalData}
+        <div class="info-row muted">
+          Engine (d{evalData.depth}):
+          <strong>
+            {evalData.mateIn !== null
+              ? evalData.mateIn === 0
+                ? 'Checkmate'
+                : `${evalData.mateIn > 0 ? 'White' : 'Black'} M${Math.abs(evalData.mateIn)}`
+              : `${evalData.scoreCp >= 0 ? '+' : ''}${(evalData.scoreCp / 100).toFixed(2)}`}
+          </strong>
+          {#if evalData.bestMoveSan} · Best: <code>{evalData.bestMoveSan}</code>{/if}
+        </div>
+      {/if}
+
       <hr />
 
-      <h3>Moves</h3>
+      <div class="row-between">
+        <h3>Moves</h3>
+        {#if isReviewing}
+          <div class="replay-controls">
+            <button onclick={() => stepReplay(0)} disabled={(replayPly ?? 0) <= 0} title="Start (Home)">|&lt;</button>
+            <button onclick={() => stepReplay((replayPly ?? replayFens.length - 1) - 1)} disabled={(replayPly ?? 0) <= 0} title="Previous (←)">&lt;</button>
+            <span class="muted">{replayPly ?? moves.length}/{moves.length}</span>
+            <button onclick={() => stepReplay((replayPly ?? 0) + 1)} disabled={(replayPly ?? replayFens.length - 1) >= replayFens.length - 1} title="Next (→)">&gt;</button>
+            <button onclick={() => stepReplay(replayFens.length - 1)} disabled={(replayPly ?? replayFens.length - 1) >= replayFens.length - 1} title="End (End)">&gt;|</button>
+          </div>
+        {/if}
+      </div>
       <div class="moves-table-wrap" bind:this={movesEl}>
         {#if moveRows.length === 0}
           <p class="muted">No moves yet.</p>
@@ -1587,10 +1817,34 @@
             </thead>
             <tbody>
               {#each moveRows as [whiteMove, blackMove], i}
-                <tr class:last={i === moveRows.length - 1}>
+                <tr class:last={!isReviewing && i === moveRows.length - 1}>
                   <td class="muted">{i + 1}.</td>
-                  <td>{whiteMove}</td>
-                  <td>{blackMove}</td>
+                  <td>
+                    {#if isReviewing}
+                      <button
+                        class="move-btn"
+                        class:active={replayPly === i * 2 + 1}
+                        onclick={() => stepReplay(i * 2 + 1)}
+                      >
+                        {whiteMove}
+                      </button>
+                    {:else}
+                      {whiteMove}
+                    {/if}
+                  </td>
+                  <td>
+                    {#if isReviewing && blackMove}
+                      <button
+                        class="move-btn"
+                        class:active={replayPly === i * 2 + 2}
+                        onclick={() => stepReplay(i * 2 + 2)}
+                      >
+                        {blackMove}
+                      </button>
+                    {:else}
+                      {blackMove}
+                    {/if}
+                  </td>
                 </tr>
               {/each}
             </tbody>
@@ -2065,5 +2319,48 @@
   .code-input {
     font-family: ui-monospace, monospace;
     resize: vertical;
+  }
+  .board-stage {
+    display: flex;
+    align-items: stretch;
+    gap: 10px;
+  }
+  .history-filters {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .history-filter-row {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .history-filter-row input {
+    flex: 1 1 180px;
+  }
+  .replay-controls {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .replay-controls button {
+    padding: 3px 8px;
+    font-size: 0.8rem;
+  }
+  .move-btn {
+    background: none;
+    border: 1px solid transparent;
+    padding: 2px 6px;
+    border-radius: 4px;
+    font: inherit;
+    color: inherit;
+  }
+  .move-btn:hover {
+    background: rgba(255, 255, 255, 0.08);
+  }
+  .move-btn.active {
+    background: var(--accent);
+    color: #fff;
+    font-weight: 600;
   }
 </style>

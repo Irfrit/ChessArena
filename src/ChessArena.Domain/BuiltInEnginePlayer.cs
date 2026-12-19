@@ -3,6 +3,8 @@ using System.Runtime.CompilerServices;
 
 namespace ChessArena.Domain;
 
+public readonly record struct EngineEval(Move BestMove, int ScoreCp, int? MateIn, int Depth);
+
 // Built-in C# chess engine: Iterative Deepening + Negamax + Alpha-Beta + MVV-LVA + Quiescence + Transposition Table.
 public sealed class BuiltInEnginePlayer : IMoveProvider
 {
@@ -82,8 +84,29 @@ public sealed class BuiltInEnginePlayer : IMoveProvider
         int maxDepth = 6,
         TimeSpan? timeLimit = null,
         CancellationToken ct = default
+    ) => EvaluatePosition(board, positionHistory, maxDepth, timeLimit, ct).BestMove;
+
+    // Runs iterative deepening and returns a White-positive centipawn score (or forced mate-in-N).
+    public EngineEval EvaluatePosition(
+        Board board,
+        ReadOnlySpan<ulong> positionHistory = default,
+        int maxDepth = 6,
+        TimeSpan? timeLimit = null,
+        CancellationToken ct = default
     )
     {
+        Span<Move> rootLegal = stackalloc Move[256];
+        int legalCount = GameRules.GenerateLegalMoves(board, rootLegal);
+        if (legalCount == 0)
+        {
+            if (GameRules.IsInCheck(board, board.SideToMove))
+            {
+                int mateWhite = board.SideToMove == Color.White ? -MateScore : MateScore;
+                return new EngineEval(default, mateWhite, MateIn: 0, Depth: 0);
+            }
+            return new EngineEval(default, ScoreCp: 0, MateIn: null, Depth: 0);
+        }
+
         _nodes = 0;
         _aborted = false;
         _ct = ct;
@@ -101,6 +124,8 @@ public sealed class BuiltInEnginePlayer : IMoveProvider
             _hashStack[_historyCount++] = board.Hash;
 
         Move bestMove = default;
+        int lastScore = board.SideToMove == Color.White ? _eval : -_eval;
+        int completedDepth = 0;
         int depthLimit = Math.Min(maxDepth, _maxDepth);
 
         // Iterative deepening: search depth 1, 2, 3... reusing TT best move from depth d-1 first
@@ -120,6 +145,8 @@ public sealed class BuiltInEnginePlayer : IMoveProvider
 
             if (iterationBest.Raw != 0)
                 bestMove = iterationBest;
+            lastScore = score;
+            completedDepth = depth;
 
             // Stop early if a forced checkmate was found
             if (Math.Abs(score) >= MateThreshold)
@@ -128,13 +155,18 @@ public sealed class BuiltInEnginePlayer : IMoveProvider
 
         // Fallback if time expired before depth 1 completed: pick first legal move
         if (bestMove.Raw == 0)
+            bestMove = rootLegal[0];
+
+        int whiteScore = board.SideToMove == Color.White ? lastScore : -lastScore;
+        int? mateIn = null;
+        if (Math.Abs(whiteScore) >= MateThreshold)
         {
-            Span<Move> legal = stackalloc Move[256];
-            if (GameRules.GenerateLegalMoves(board, legal) > 0)
-                bestMove = legal[0];
+            int plies = Math.Max(1, MateScore - Math.Abs(whiteScore));
+            int movesToMate = (plies + 1) / 2;
+            mateIn = whiteScore > 0 ? movesToMate : -movesToMate;
         }
 
-        return bestMove;
+        return new EngineEval(bestMove, whiteScore, mateIn, completedDepth);
     }
 
     private int Negamax(

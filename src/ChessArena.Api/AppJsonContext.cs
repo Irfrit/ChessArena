@@ -36,4 +36,7 @@ public sealed record GameEndedPayload(Guid MatchId, string Outcome);
 [JsonSerializable(typeof(JoinMatchRequest))]
 [JsonSerializable(typeof(MatchmakingRequest))]
 [JsonSerializable(typeof(PlayerSpec))]
+[JsonSerializable(typeof(PositionEvalResponse))]
+[JsonSerializable(typeof(MatchHistoryItem))]
+[JsonSerializable(typeof(List<MatchHistoryItem>))]
 public partial class AppJsonContext : JsonSerializerContext;

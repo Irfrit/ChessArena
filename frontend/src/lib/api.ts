@@ -38,6 +38,30 @@ export interface MatchSummaryDto {
   moves: string[];
   movesSan?: string[];
   fen?: string;
+  fens?: string[];
+}
+
+export interface MatchHistoryItemDto {
+  id: string;
+  whitePlayerId: string;
+  blackPlayerId: string;
+  whiteName: string;
+  blackName: string;
+  category: TimeControlCategory;
+  outcome: string;
+  isRanked: boolean;
+  initialSecond: number;
+  incrementSeconds: number;
+  moveCount: number;
+  completedAt: string | null;
+}
+
+export interface PositionEvalDto {
+  scoreCp: number;
+  mateIn: number | null;
+  bestMoveUci: string | null;
+  bestMoveSan: string | null;
+  depth: number;
 }
 
 export interface InviteCreatedDto {
@@ -218,6 +242,34 @@ export async function getMatchSummary(matchId: string): Promise<MatchSummaryDto>
 export async function getLiveMatches(): Promise<LiveMatchSnapshot[]> {
   const res = await fetch(`${API_BASE}/api/matches/live`);
   if (!res.ok) throw new Error(await readError(res, 'Failed to load live matches'));
+  return res.json();
+}
+
+export async function getMatchHistory(params?: {
+  category?: TimeControlCategory | '';
+  playerId?: string;
+  search?: string;
+  limit?: number;
+}): Promise<MatchHistoryItemDto[]> {
+  const qs = new URLSearchParams();
+  if (params?.category) qs.set('category', params.category);
+  if (params?.playerId) qs.set('playerId', params.playerId);
+  if (params?.search?.trim()) qs.set('search', params.search.trim());
+  if (params?.limit) qs.set('limit', String(params.limit));
+  const query = qs.toString();
+  const res = await fetch(`${API_BASE}/api/matches${query ? `?${query}` : ''}`);
+  if (!res.ok) throw new Error(await readError(res, 'Failed to load match history'));
+  return res.json();
+}
+
+export async function evaluatePosition(
+  fen: string,
+  depth = 5,
+  signal?: AbortSignal
+): Promise<PositionEvalDto> {
+  const qs = new URLSearchParams({ fen, depth: String(depth) });
+  const res = await fetch(`${API_BASE}/api/eval?${qs}`, { signal });
+  if (!res.ok) throw new Error(await readError(res, 'Failed to evaluate position'));
   return res.json();
 }
 

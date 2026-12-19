@@ -49,10 +49,12 @@ public class ChessArenaApiFactory : WebApplicationFactory<Program>
 
 public class ApiEndpointTests : IClassFixture<ChessArenaApiFactory>
 {
+    private readonly ChessArenaApiFactory _factory;
     private readonly HttpClient _client;
 
     public ApiEndpointTests(ChessArenaApiFactory factory)
     {
+        _factory = factory;
         _client = factory.CreateClient();
     }
 
@@ -293,5 +295,84 @@ public class ApiEndpointTests : IClassFixture<ChessArenaApiFactory>
         pollRes.EnsureSuccessStatusCode();
         var poll = await pollRes.Content.ReadFromJsonAsync<JsonElement>();
         Assert.Equal("unknown", poll.GetProperty("status").GetString());
+    }
+
+    [Fact]
+    public async Task EvalEndpoint_ReturnsScoreAndDetectsMateInOne()
+    {
+        // White to move with Queen on g6, King on f6 vs Black King on h8 -> Qg7# is mate in 1.
+        string mateInOneFen = Uri.EscapeDataString("7k/8/5KQ1/8/8/8/8/8 w - - 0 1");
+        var res = await _client.GetAsync($"/api/eval?fen={mateInOneFen}&depth=3");
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+
+        var body = await res.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(1, body.GetProperty("mateIn").GetInt32());
+        Assert.True(body.GetProperty("scoreCp").GetInt32() > 40_000);
+        Assert.False(string.IsNullOrWhiteSpace(body.GetProperty("bestMoveSan").GetString()));
+    }
+
+    [Fact]
+    public async Task EvalEndpoint_InvalidOrMissingFen_Returns400()
+    {
+        var missing = await _client.GetAsync("/api/eval");
+        Assert.Equal(HttpStatusCode.BadRequest, missing.StatusCode);
+
+        var bad = await _client.GetAsync("/api/eval?fen=not-a-fen");
+        Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);
+    }
+
+    [Fact]
+    public async Task MatchHistory_ListsCompletedMatchesWithFilters_AndSummaryHasFens()
+    {
+        var white = await RegisterAsync("HistoryWhite");
+        var black = await RegisterAsync("HistoryBlack");
+
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ChessArena.Infrastructure.AppDbContext>();
+            var matchId = Guid.NewGuid();
+            db.Matches.Add(
+                new ChessArena.Infrastructure.MatchEntity
+                {
+                    Id = matchId,
+                    WhitePlayerId = Guid.Parse(white.Id),
+                    BlackPlayerId = Guid.Parse(black.Id),
+                    Category = ChessArena.Application.TimeControlCategory.Rapid,
+                    InitialSecond = 600,
+                    IncrementSeconds = 0,
+                    State = ChessArena.Infrastructure.MatchLifecycleState.Completed,
+                    Outcome = ChessArena.Domain.GameStatus.WhiteWinsByResignation,
+                    CompletedAt = DateTimeOffset.UtcNow,
+                    Moves =
+                    [
+                        new ChessArena.Infrastructure.MoveEntity
+                        {
+                            MatchId = matchId,
+                            Ply = 1,
+                            RawMove = new ChessArena.Domain.Move(
+                                (int)ChessArena.Domain.Square.E2,
+                                (int)ChessArena.Domain.Square.E4,
+                                ChessArena.Domain.MoveFlags.DoublePawnPush
+                            ).Raw,
+                        },
+                    ],
+                }
+            );
+            await db.SaveChangesAsync();
+
+            var filtered = await _client.GetFromJsonAsync<JsonElement>(
+                $"/api/matches?category=Rapid&playerId={white.Id}&search=HistoryBlack"
+            );
+            Assert.Contains(
+                filtered.EnumerateArray(),
+                m => m.GetProperty("id").GetString() == matchId.ToString()
+            );
+
+            var summary = await _client.GetFromJsonAsync<JsonElement>($"/api/matches/{matchId}");
+            var fens = summary.GetProperty("fens").EnumerateArray().Select(x => x.GetString()).ToList();
+            Assert.Equal(2, fens.Count); // startpos + after 1. e4
+            Assert.Equal(ChessArena.Domain.Board.StartFen, fens[0]);
+            Assert.Equal(summary.GetProperty("fen").GetString(), fens[1]);
+        }
     }
 }
