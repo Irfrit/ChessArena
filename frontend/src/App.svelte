@@ -2324,6 +2324,11 @@
     display: flex;
     align-items: stretch;
     gap: 10px;
+    width: 100%;
+  }
+  .board-stage > :global(.board-wrap) {
+    flex: 1 1 0%;
+    min-width: 0;
   }
   .history-filters {
     display: flex;

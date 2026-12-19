@@ -76,7 +76,7 @@
   .eval-bar {
     position: relative;
     width: 28px;
-    height: min(640px, 76vw);
+    align-self: stretch;
     border-radius: 6px;
     overflow: hidden;
     background: #2b2926;
