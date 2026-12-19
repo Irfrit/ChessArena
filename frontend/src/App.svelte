@@ -1308,7 +1308,9 @@
 <header class="topbar">
   <button class="brand" onclick={() => void goHome()} title="Go to home">
     <h1>ChessArena</h1>
-    <span class="badge" class:ok={hubStatus === 'connected'}>SignalR: {hubStatus}</span>
+    {#if hubStatus !== 'connected'}
+      <span class="badge">{hubStatus === 'connecting' ? 'Reconnecting…' : 'Offline'}</span>
+    {/if}
   </button>
   <div class="auth-bar">
     <button onclick={toggleSound} title="Toggle move sounds">{soundOn ? '🔊' : '🔇'}</button>
@@ -1965,9 +1967,6 @@
     padding: 4px 10px;
     border-radius: 999px;
     background: #5c2b29;
-  }
-  .badge.ok {
-    background: #2e4a1f;
   }
   .user-pill {
     font-size: 0.88rem;
