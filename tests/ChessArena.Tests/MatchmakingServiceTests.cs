@@ -155,7 +155,7 @@ public class MatchmakingServiceTests
 
         Assert.False(service.TryGetResult(waiting.QueueId, out _));
         Assert.False(service.TryGetOwner(waiting.QueueId, out _));
-        Assert.Equal(0, service.WaitingCount);
+        Assert.False(service.IsWaiting(waiting.QueueId));
     }
 
     [Fact]

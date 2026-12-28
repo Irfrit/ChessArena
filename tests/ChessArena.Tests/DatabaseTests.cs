@@ -304,6 +304,8 @@ public class DatabaseTests
     private sealed class UnusedProviderFactory : IMoveProviderFactory
     {
         public IMoveProvider Create(PlayerSpec spec) => throw new NotSupportedException();
+
+        public void Release(IMoveProvider provider) { }
     }
 
     [Fact]
