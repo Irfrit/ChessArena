@@ -269,6 +269,7 @@ public sealed class BuiltInEnginePlayer : IMoveProvider
 
         Span<Move> moves = _moveStack.AsSpan(moveStart, 256);
         int count = MoveGenerator.GeneratePseudoLegalMoves(board, moves);
+        bool inCheck = depth >= 3 && GameRules.IsInCheck(board, board.SideToMove);
         // Partition positive-scored moves (captures, promotions) into [0..scoredCount)
         // so PickNextMove only sorts those ~4-6 moves and skips O(n^2) scans over quiet moves.
         Span<int> scores = _scoreStack.AsSpan(moveStart, 256);
@@ -322,7 +323,55 @@ public sealed class BuiltInEnginePlayer : IMoveProvider
             legalMoves++;
             _hashStack[_historyCount++] = board.Hash;
 
-            int score = -Negamax(board, depth - 1, -beta, -alpha, ply + 1, childMoveStart, out _);
+            bool isFirstLegal = legalMoves == 1;
+            int score;
+            if (isFirstLegal)
+            {
+                score = -Negamax(board, depth - 1, -beta, -alpha, ply + 1, childMoveStart, out _);
+            }
+            else
+            {
+                // Late move reduction: quiet moves after the first few rarely become the PV.
+                int reduction =
+                    depth >= 3 && legalMoves >= 4 && !inCheck && (move.Raw & 0xC000) == 0
+                        ? 1
+                        : 0;
+
+                // Principal variation search: probe later moves with a null window first.
+                score = -Negamax(
+                    board,
+                    depth - 1 - reduction,
+                    -alpha - 1,
+                    -alpha,
+                    ply + 1,
+                    childMoveStart,
+                    out _
+                );
+                if (score > alpha && reduction > 0)
+                {
+                    score = -Negamax(
+                        board,
+                        depth - 1,
+                        -alpha - 1,
+                        -alpha,
+                        ply + 1,
+                        childMoveStart,
+                        out _
+                    );
+                }
+                if (score > alpha && score < beta)
+                {
+                    score = -Negamax(
+                        board,
+                        depth - 1,
+                        -beta,
+                        -alpha,
+                        ply + 1,
+                        childMoveStart,
+                        out _
+                    );
+                }
+            }
 
             _historyCount--;
             board.UnmakeMove(move, in undo);

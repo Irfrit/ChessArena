@@ -8,7 +8,7 @@ Inspired by [Optimizing Bishop, Rook, and Queen Move Generation in a Chess Engin
 
 ChessArena lets humans, guests, a built-in engine, and user-submitted Dockerised UCI bots play timed games (Bullet, Blitz, Rapid, Classical) with live SignalR boards, in-game controls (ready handshake, resign, draw offers, takebacks, promotion picker, SAN move history), shareable invite links, Elo-window matchmaking, and per-category leaderboards.
 
-The chess engine (`ChessArena.Domain`) is built from scratch with zero third-party chess libraries: 64-bit bitboards, precomputed hardware `BMI2`/`PEXT` and compact Fancy Magic sliding attacks, zero-allocation move generation, incremental Zobrist hashing, SAN notation, FIDE end-of-game rules, and an Alpha-Beta/Quiescence/Transposition-Table search.
+The chess engine (`ChessArena.Domain`) is built from scratch with zero third-party chess libraries: 64-bit bitboards, precomputed hardware `BMI2`/`PEXT` and compact Fancy Magic sliding attacks, zero-allocation move generation, incremental Zobrist hashing, SAN notation, FIDE end-of-game rules, and an Alpha-Beta/Quiescence/Transposition-Table search with principal variation search and late move reductions.
 
 ## Architecture
 
@@ -74,7 +74,7 @@ flowchart LR
 - `Board` uses a hybrid bitboard and mailbox layout: 12 flat `ulong` piece bitboards (`(int)color * 6 + (int)type`), 3 precomputed occupancies (`White`, `Black`, `All`), and a `byte[64]` mailbox for `O(1)` capture and piece-type lookups. Coordinates use Little-Endian Rank-File (`A1 = 0 .. H8 = 63`).
 - `GeneratedSliderAttackTables.cs` bakes precomputed magic/PEXT tables into source for instant startup. `GeneratePseudoLegalMoves` writes into a caller-owned `stackalloc Move[256]` (`Span<Move>`) using `BitOperations.TrailingZeroCount` (`tzcnt`) and `bb &= bb - 1`. Perft is verified to the exact node on Startpos Depth 5 (`4,865,609`) and Kiwipete Depth 4 (`4,085,603`).
 - `PutPiece`, `RemovePiece`, and `MakeMove` update `Board.Hash` in `O(1)` via XOR. `SanNotation` formats full disambiguated algebraic notation (`Raxd1+`, `e8=Q#`), and `GameRules.GetStatus` checks FIDE end conditions in priority order (checkmate and stalemate before 50-move, 3-fold repetition, and insufficient material).
-- `BuiltInEnginePlayer` implements `IMoveProvider` with material and Piece-Square Tables (`sq ^ 56` rank mirroring), Iterative Deepening, Negamax with Alpha-Beta pruning, MVV-LVA move ordering, Quiescence search at `depth == 0`, and a 262,144-entry Transposition Table packed into 16-byte entries. The search keeps a running white-positive score: it is seeded once from `Evaluator.WhiteScore`, updated per make/unmake by `Evaluator.MoveDelta`, and read directly at leaves, so evaluation is O(1) instead of walking every piece.
+- `BuiltInEnginePlayer` implements `IMoveProvider` with material and Piece-Square Tables (`sq ^ 56` rank mirroring), Iterative Deepening, Negamax with Alpha-Beta pruning, principal variation search, late move reductions, MVV-LVA move ordering, Quiescence search at `depth == 0`, and a 262,144-entry Transposition Table packed into 16-byte entries. The search keeps a running white-positive score: it is seeded once from `Evaluator.WhiteScore`, updated per make/unmake by `Evaluator.MoveDelta`, and read directly at leaves, so evaluation is O(1) instead of walking every piece.
 
 ### 2. Application layer (`ChessArena.Application`)
 - `HumanMoveProvider` bridges SignalR `SubmitMove` calls into `GameSession` using an idempotent `TaskCompletionSource<Move>` mailbox and a `WaitReadyAsync` handshake gate so clocks stay paused until both humans are connected.
@@ -205,7 +205,7 @@ See [BlazingFastDotnet Optimization Passes](#blazingfastdotnet-optimization-pass
 
 ## BlazingFastDotnet Optimization Passes
 
-The engine, move generator, game loop, and API were tuned across **six iterative passes** guided by [BlazingFastDotnet](https://github.com/EgorBo/BlazingFastDotnet) principles: **100% safe C#** (zero `unsafe` blocks), **0 B allocations** on every search and move-generation hot path, and **strict BenchmarkDotNet verification** across multiple suites before keeping any change.
+The engine, move generator, game loop, and API were tuned across **seven iterative passes** guided by [BlazingFastDotnet](https://github.com/EgorBo/BlazingFastDotnet) principles: **100% safe C#** (zero `unsafe` blocks), **0 B allocations** on every search and move-generation hot path, and **strict BenchmarkDotNet verification** across multiple suites before keeping any change.
 
 | Pass | Model | Primary Target | Headline Result |
 | --- | --- | --- | --- |
@@ -215,6 +215,7 @@ The engine, move generator, game loop, and API were tuned across **six iterative
 | **Pass 4** | Gemini 4 Neon | `IsSquareAttacked`, `SliderAttacks`, `Board`, `Negamax` loop | `Perft(3)` `-> 2.105 ms`, Legal movegen `-> 902.2 ns`, Search D4 `-> 3.074 ms` (2.11x), D5 `-> 0.673 ms` (2.04x) |
 | **Pass 5** | Gemini 4 Neon | `localsinit` elimination, flat move stacks, TT-move-first | `Perft(3)` `-> 1.863 ms` (**3.21x vs Naive**, 52.5M nps), Legal movegen `-> 843.2 ns` (**3.06x**), Search D4 `-> 2.892 ms` (**2.25x**), D5 `-> 0.647 ms` (**2.12x**), Middlegame `-9.0%`, Endgame `-10.9%` |
 | **Pass 6** | DeepSeek V4.1 Flash | `BuiltInEnginePlayer` killer-move ordering | Search D5 Startpos `644.9 us -> 517.8 us` (-19.7%), D4 Middlegame `1.502 ms -> 1.404 ms` (-6.5%), D5 Endgame `253.7 us -> 237.4 us` (-6.4%), Kiwipete neutral; `Perft(3)` unchanged (`1.829 ms`) |
+| **Pass 7** | DeepSeek V4.1 Flash | `BuiltInEnginePlayer` PVS + late move reductions | Search D4 Kiwipete `2.911 ms -> 898.8 us` (-69.1%), D4 Middlegame `1.439 ms -> 653.3 us` (-54.6%), `0 B` allocated |
 
 ### Pass 1 — Board & MoveGenerator hot paths (Gemini 4 Neon)
 - **3-XOR move application:** Replaced separate `RemovePiece` + `PutPiece` helper calls in `Board.MakeMove` and `UnmakeMove` with a single `fromTo = fromBit | toBit` XOR across the piece bitboard, side occupancy, and combined occupancy.
@@ -260,6 +261,18 @@ The engine, move generator, game loop, and API were tuned across **six iterative
 | Search depth 5 — Endgame | 253.7 us | **237.4 us** | **-6.4% (1.07x)** |
 
 Tactical Kiwipete is capture-dominated, where MVV-LVA already orders most cuts and the extra killer comparisons are neutral; quiet opening/middlegame/endgame positions benefit strongly. Move generation was unchanged (`LegalMoveCount_Bitboard` ~837 ns, `Perft(3)` ~1.829 ms) and all 179 tests pass, including two new black-promotion and black-en-passant pseudo-legal move tests.
+
+### Pass 7 — Principal variation search & late move reductions (DeepSeek V4.1 Flash)
+- **Principal variation search (PVS):** The first legal move at each node is searched with the full window; later moves are probed with a null window (`-alpha - 1, -alpha`) and re-searched with the full window only when they beat alpha. Most non-PV moves fail low without paying for a full-window search.
+- **Late move reductions (LMR):** Quiet moves after the first three legal moves, at depth 3 or deeper, outside check are searched one ply shallower first; the null-window search and PVS re-search bring any improving move back to full depth. Promotions and captures are never reduced.
+- **Measured in the same session** (15 iterations, 0 B allocated):
+
+| Workload | Baseline | Pass 7 | Gain |
+| --- | ---: | ---: | ---: |
+| Search depth 4 — Kiwipete | 2.911 ms | **898.8 us** | **-69.1% (3.24x)** |
+| Search depth 4 — Middlegame | 1.439 ms | **653.3 us** | **-54.6% (2.20x)** |
+
+All 182 tests pass, including mate-in-one, free-piece capture, and quiescence blunder-avoidance checks.
 
 ### What BenchmarkDotNet caught and reverted
 - **Full SWAR pawn unrolling in `MoveGenerator` (Pass 1):** Slowed `Perft(3)` by **+10%** (`2.33 ms -> 2.57 ms`) because the larger method exceeded RyuJIT's inlining budget and increased L1i cache pressure — reverted.
