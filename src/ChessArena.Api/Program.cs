@@ -351,8 +351,9 @@ app.MapPost(
     {
         string? bearer = http.Headers.Authorization.FirstOrDefault()?.Replace("Bearer ", "");
 
-        if (PlayerFactory.TryResolveUser(auth, bearer) is null)
-            throw new UnauthorizedAccessException("Login or guest session required.");
+        var caller =
+            PlayerFactory.TryResolveUser(auth, bearer)
+            ?? throw new UnauthorizedAccessException("Login or guest session required.");
 
         if (req.InitialSeconds <= 0 || req.IncrementSeconds < 0)
             throw new ArgumentException("Invalid time control.");
@@ -360,12 +361,25 @@ app.MapPost(
         if (req.WhitePlayerId == req.BlackPlayerId)
             throw new ArgumentException("White and Black players must be different.");
 
-        int found = await db.Players.CountAsync(
-            p => p.Id == req.WhitePlayerId || p.Id == req.BlackPlayerId,
-            ct
-        );
-        if (found != 2)
+        var players = await db
+            .Players.AsNoTracking()
+            .Where(p => p.Id == req.WhitePlayerId || p.Id == req.BlackPlayerId)
+            .ToListAsync(ct);
+        if (players.Count != 2)
             throw new KeyNotFoundException("One or both players were not found.");
+
+        var white = players.First(p => p.Id == req.WhitePlayerId);
+        var black = players.First(p => p.Id == req.BlackPlayerId);
+
+        bool callerParticipates = caller.PlayerId == white.Id || caller.PlayerId == black.Id;
+        bool callerOwnsBot =
+            (white.Isbot && white.OwnerPlayerId == caller.PlayerId)
+            || (black.Isbot && black.OwnerPlayerId == caller.PlayerId);
+        if (!callerParticipates && !callerOwnsBot)
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+
+        var whiteSpec = PlayerFactory.ResolveMatchSpec(white, req.White);
+        var blackSpec = PlayerFactory.ResolveMatchSpec(black, req.Black);
 
         var tc = new TimeControl(
             TimeSpan.FromSeconds(req.InitialSeconds),
@@ -380,6 +394,8 @@ app.MapPost(
             InitialSecond = req.InitialSeconds,
             IncrementSeconds = req.IncrementSeconds,
             State = MatchLifecycleState.Queued,
+            // Rated direct matches are bot-vs-bot only; ranked human games go through matchmaking.
+            IsRanked = white.Isbot && black.Isbot,
         };
 
         db.Matches.Add(match);
@@ -389,8 +405,8 @@ app.MapPost(
             match.Id,
             req.WhitePlayerId,
             req.BlackPlayerId,
-            req.White ?? new PlayerSpec(PlayerKind.BuiltInEngine, MaxDepth: 4),
-            req.Black ?? new PlayerSpec(PlayerKind.BuiltInEngine, MaxDepth: 4),
+            whiteSpec,
+            blackSpec,
             tc
         );
         await queue.EnqueueAsync(job, ct);
@@ -907,6 +923,31 @@ internal static class PlayerFactory
         {
             return null;
         }
+    }
+
+    public static PlayerSpec ResolveMatchSpec(PlayerEntity player, PlayerSpec? requested)
+    {
+        if (!player.Isbot)
+        {
+            if (requested is not null && requested.Kind != PlayerKind.Human)
+                throw new ArgumentException("Engine specs are only allowed for bot players.");
+            return new PlayerSpec(PlayerKind.Human);
+        }
+
+        if (
+            requested is not null
+            && requested.Kind is not (PlayerKind.BuiltInEngine or PlayerKind.DockerBot)
+        )
+            throw new ArgumentException("Invalid spec for bot player.");
+
+        bool isDocker = !string.IsNullOrWhiteSpace(player.DockerImageTag);
+        if (requested is not null && isDocker != (requested.Kind == PlayerKind.DockerBot))
+            throw new ArgumentException("Bot spec does not match the bot's configured type.");
+
+        int maxDepth = Math.Clamp(requested?.MaxDepth ?? 4, 1, 6);
+        return isDocker
+            ? new PlayerSpec(PlayerKind.DockerBot, player.DockerImageTag, maxDepth)
+            : new PlayerSpec(PlayerKind.BuiltInEngine, MaxDepth: maxDepth);
     }
 
     public static async Task<(PlayerEntity Player, string Token)> CreateGuestAsync(

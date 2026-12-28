@@ -85,7 +85,7 @@ flowchart LR
 
 ### 3. Infrastructure layer (`ChessArena.Infrastructure`)
 - `Entities`, `AppDbContext`, and `MatchRepository` map `Players`, `PlayerRatings` (unique `(PlayerId, Category)`), `Matches`, and `Moves` (unique `(MatchId, Ply)`). The app uses PostgreSQL (`Npgsql`) when configured and SQLite locally for zero-setup dev and tests.
-- `CompleteMatchAndUpdateEloAsync` checks for prior completion inside an explicit SQL transaction and loads rating rows ordered by `PlayerId` (`OrderBy(r => r.PlayerId)`) to avoid circular-wait deadlocks. Guests, friendly invites, and human-vs-bot matches are unrated; human-vs-human and bot-vs-bot matches update Elo.
+- `CompleteMatchAndUpdateEloAsync` checks for prior completion inside an explicit SQL transaction and loads rating rows ordered by `PlayerId` (`OrderBy(r => r.PlayerId)`) to avoid circular-wait deadlocks. Rated games are matchmaking human-vs-human pairings and direct bot-vs-bot matches; guests, invites, direct human-vs-human matches, and human-vs-bot matches are unrated.
 - `UciDockerBotPlayer` starts bot containers through `ProcessStartInfo.ArgumentList` (avoiding shell injection) with `--network none`, `--memory=256m --memory-swap=256m`, `--cpus=1`, `--pids-limit=32`, `--read-only`, `--cap-drop=ALL`, and `--security-opt=no-new-privileges`, cleaning up in `DisposeAsync()`. `PastedBotBuilder` packages user-pasted Python, C++, C#, JavaScript, or Go bot code into a local Docker UCI image.
 
 ### 4. API and real-time layer (`ChessArena.Api`)
@@ -319,7 +319,7 @@ Uses local SQLite (`chessarena.db`) by default; set `ConnectionStrings__Postgres
 | `POST /api/auth/register` / `login` / `guest` | Account registration (PBKDF2, 409 on duplicate), login, or guest token |
 | `POST /api/bots` | Register a Docker image or pasted-code UCI bot (Bearer auth, 409 on duplicate) |
 | `GET /api/players` / `POST /api/players` | List or create players and bots |
-| `POST /api/matches` | Queue a match (Bearer auth, validates distinct existing players, `202 Accepted`) |
+| `POST /api/matches` | Queue a direct match (Bearer auth, caller must play or own a bot, engine specs only for bots, `202 Accepted`) |
 | `POST /api/matches/invite` / `POST /api/matches/{id}/join` | Create or atomically join a friendly invite link |
 | `GET /api/matches` / `GET /api/matches/live` / `GET /api/matches/{id}` | Completed match history (category/player/search filters), live cached snapshots, and match summary with replayed `MovesSan`, `Fen`, and `Fens` |
 | `GET /api/eval` | Bounded-depth engine evaluation (`?fen=...&depth=5`) returning White-positive centipawns, forced mate-in-N, and best move SAN (cached by FEN) |
