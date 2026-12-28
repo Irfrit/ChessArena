@@ -703,21 +703,74 @@ app.MapGet(
     ) =>
     {
         int take = Math.Clamp(limit ?? 30, 1, 100);
-        IQueryable<MatchEntity> query = db
-            .Matches.AsNoTracking()
-            .Where(m => m.State == MatchLifecycleState.Completed);
-
+        int categoryFilter = -1;
         if (!string.IsNullOrWhiteSpace(category))
         {
             if (!Enum.TryParse<TimeControlCategory>(category, ignoreCase: true, out var cat))
                 throw new ArgumentException($"Invalid category '{category}'.");
-            query = query.Where(m => m.Category == cat);
+            categoryFilter = (byte)cat;
         }
 
-        if (playerId is Guid pid)
-            query = query.Where(m => m.WhitePlayerId == pid || m.BlackPlayerId == pid);
+        string? namePattern = null;
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            string escaped = search
+                .Trim()
+                .ToLowerInvariant()
+                .Replace("\\", "\\\\")
+                .Replace("%", "\\%")
+                .Replace("_", "\\_");
+            namePattern = $"%{escaped}%";
+        }
 
-        var rows = await query
+        // Raw SQL sorts by the timestamp column, which EF's SQLite provider cannot translate.
+        var sql = new System.Text.StringBuilder(
+            """
+            SELECT m."Id" AS "Value"
+            FROM "Matches" AS m
+            WHERE m."State" = {0}
+            """
+        );
+        var args = new List<object> { (int)MatchLifecycleState.Completed };
+        if (categoryFilter >= 0)
+        {
+            sql.Append($" AND m.\"Category\" = {{{args.Count}}}");
+            args.Add(categoryFilter);
+        }
+        if (playerId is Guid pid)
+        {
+            sql.Append(
+                $" AND (m.\"WhitePlayerId\" = {{{args.Count}}} OR m.\"BlackPlayerId\" = {{{args.Count}}})"
+            );
+            args.Add(pid);
+        }
+        if (namePattern is not null)
+        {
+            sql.Append(
+                $" AND EXISTS (SELECT 1 FROM \"Players\" AS p WHERE (p.\"Id\" = m.\"WhitePlayerId\" OR p.\"Id\" = m.\"BlackPlayerId\") AND LOWER(p.\"Name\") LIKE {{{args.Count}}} ESCAPE '\\')"
+            );
+            args.Add(namePattern);
+        }
+        sql.Append(
+            $" ORDER BY COALESCE(m.\"CompletedAt\", m.\"CreatedAt\") DESC LIMIT {{{args.Count}}}"
+        );
+        args.Add(take);
+
+        var matchIds = await db
+            .Database.SqlQuery<Guid>(
+                System.Runtime.CompilerServices.FormattableStringFactory.Create(
+                    sql.ToString(),
+                    args.ToArray()
+                )
+            )
+            .ToListAsync(ct);
+
+        if (matchIds.Count == 0)
+            return Results.Ok(Array.Empty<MatchHistoryItem>());
+
+        var rows = await db
+            .Matches.AsNoTracking()
+            .Where(m => matchIds.Contains(m.Id))
             .Select(m => new
             {
                 m.Id,
@@ -744,8 +797,10 @@ app.MapGet(
             .Where(p => playerIds.Contains(p.Id))
             .ToDictionaryAsync(p => p.Id, p => p.Name, ct);
 
-        IEnumerable<MatchHistoryItem> items = rows
-            .OrderByDescending(r => r.CompletedAt ?? r.CreatedAt)
+        var byId = rows.ToDictionary(r => r.Id);
+        var items = matchIds
+            .Where(byId.ContainsKey)
+            .Select(id => byId[id])
             .Select(r => new MatchHistoryItem(
                 r.Id,
                 r.WhitePlayerId,
@@ -761,16 +816,7 @@ app.MapGet(
                 r.CompletedAt ?? r.CreatedAt
             ));
 
-        if (!string.IsNullOrWhiteSpace(search))
-        {
-            string q = search.Trim();
-            items = items.Where(i =>
-                i.WhiteName.Contains(q, StringComparison.OrdinalIgnoreCase)
-                || i.BlackName.Contains(q, StringComparison.OrdinalIgnoreCase)
-            );
-        }
-
-        return Results.Ok(items.Take(take).ToList());
+        return Results.Ok(items.ToList());
     }
 );
 
