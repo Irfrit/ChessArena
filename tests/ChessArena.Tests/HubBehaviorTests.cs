@@ -1,3 +1,4 @@
+using Microsoft.Extensions.DependencyInjection;
 namespace ChessArena.Tests;
 
 using System.Net.Http.Json;
@@ -105,6 +106,15 @@ public class HubBehaviorTests : IClassFixture<ChessArenaApiFactory>
 
             Assert.Equal("e4", live.GetProperty("movesSan")[0].GetString());
             Assert.Equal("e5", live.GetProperty("movesSan")[1].GetString());
+
+            using var scope = _factory.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<ChessArena.Infrastructure.AppDbContext>();
+            var stored = await Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.ToListAsync(
+                Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.AsNoTracking(
+                    db.Moves.Where(m => m.MatchId == Guid.Parse(matchId))
+                )
+            );
+            Assert.Equal(2, stored.Count);
         }
         finally
         {
@@ -345,6 +355,14 @@ public class HubBehaviorTests : IClassFixture<ChessArenaApiFactory>
 
             Assert.Equal(0, mine.GetProperty("movesSan").GetArrayLength());
             Assert.Equal("White", mine.GetProperty("sideToMove").GetString());
+
+            using var scope = _factory.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<ChessArena.Infrastructure.AppDbContext>();
+            Assert.False(
+                await Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.AnyAsync(
+                    db.Moves.Where(m => m.MatchId == Guid.Parse(matchId))
+                )
+            );
         }
         finally
         {
