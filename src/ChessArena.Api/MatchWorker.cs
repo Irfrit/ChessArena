@@ -21,11 +21,73 @@ public sealed class MatchWorker(
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        Task recovery = RecoverUnfinishedMatchesAsync(stoppingToken);
         await foreach (MatchJob job in queue.ReadAllAsync(stoppingToken))
         {
             await _slots.WaitAsync(stoppingToken);
             _ = RunMatchAsync(job, stoppingToken);
         }
+        await recovery;
+    }
+
+    private async Task RecoverUnfinishedMatchesAsync(CancellationToken ct)
+    {
+        try
+        {
+            using var scope = scopeFactory.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var repo = scope.ServiceProvider.GetRequiredService<MatchRepository>();
+            var matches = await repo.GetUnfinishedMatchesAsync(ct);
+            foreach (MatchEntity match in matches)
+            {
+                var players = await db
+                    .Players.AsNoTracking()
+                    .Where(p => p.Id == match.WhitePlayerId || p.Id == match.BlackPlayerId)
+                    .ToDictionaryAsync(p => p.Id, ct);
+                if (
+                    !players.TryGetValue(match.WhitePlayerId, out var whitePlayer)
+                    || !players.TryGetValue(match.BlackPlayerId, out var blackPlayer)
+                )
+                {
+                    logger.LogWarning("Cannot recover match {MatchId}: player missing.", match.Id);
+                    continue;
+                }
+
+                // shortcut: recovered clocks restart at initial time because remaining time is not persisted.
+                await queue.EnqueueAsync(
+                    new MatchJob(
+                        match.Id,
+                        match.WhitePlayerId,
+                        match.BlackPlayerId,
+                        RecoveredSpec(whitePlayer),
+                        RecoveredSpec(blackPlayer),
+                        new TimeControl(
+                            TimeSpan.FromSeconds(match.InitialSecond),
+                            TimeSpan.FromSeconds(match.IncrementSeconds)
+                        ),
+                        match.Moves.OrderBy(m => m.Ply).Select(m => new Move(m.RawMove)).ToList()
+                    ),
+                    ct
+                );
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // Shutdown during recovery: the next startup tries again.
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Match recovery failed.");
+        }
+    }
+
+    private static PlayerSpec RecoveredSpec(PlayerEntity player)
+    {
+        if (!player.Isbot)
+            return new PlayerSpec(PlayerKind.Human);
+        if (!string.IsNullOrWhiteSpace(player.DockerImageTag))
+            return new PlayerSpec(PlayerKind.DockerBot, player.DockerImageTag, MaxDepth: 4);
+        return new PlayerSpec(PlayerKind.BuiltInEngine, MaxDepth: 4);
     }
 
     private async Task RunMatchAsync(MatchJob job, CancellationToken ct)
@@ -54,7 +116,13 @@ public sealed class MatchWorker(
                 .Where(p => p.Id == job.WhitePlayerId || p.Id == job.BlackPlayerId)
                 .ToDictionaryAsync(p => p.Id, p => p.Name, ct);
 
-            var session = new GameSession(white, black, job.TimeControl, id: job.MatchId);
+            var session = new GameSession(
+                white,
+                black,
+                job.TimeControl,
+                id: job.MatchId,
+                priorMoves: job.PriorMoves
+            );
             var active = new ActiveMatch(
                 job.MatchId,
                 job.WhitePlayerId,
@@ -80,8 +148,11 @@ public sealed class MatchWorker(
                     .SendAsync("MatchState", active.GetCachedSnapshot(), ct);
             };
 
-            session.TakenBack += () =>
+            session.TakenBack += async () =>
             {
+                await db
+                    .Moves.Where(m => m.MatchId == job.MatchId && m.Ply > session.Moves.Count)
+                    .ExecuteDeleteAsync(ct);
                 lock (active.Session.BoardLock)
                     active.RefreshSnapshot();
                 _ = hubContext
@@ -89,8 +160,18 @@ public sealed class MatchWorker(
                     .SendAsync("MatchState", active.GetCachedSnapshot(), ct);
             };
 
-            session.MovePlayed += e =>
+            session.MovePlayed += async e =>
             {
+                db.Moves.Add(
+                    new MoveEntity
+                    {
+                        MatchId = job.MatchId,
+                        Ply = e.Ply,
+                        RawMove = e.Move.Raw,
+                    }
+                );
+                await db.SaveChangesAsync(ct);
+
                 MovePlayedPayload payload;
                 lock (active.Session.BoardLock)
                 {
@@ -101,17 +182,6 @@ public sealed class MatchWorker(
             };
 
             GameStatus outcome = await session.RunAsync(ct);
-
-            for (int i = 0; i < session.Moves.Count; i++)
-                db.Moves.Add(
-                    new MoveEntity
-                    {
-                        MatchId = job.MatchId,
-                        Ply = i + 1,
-                        RawMove = session.Moves[i].Raw,
-                    }
-                );
-            await db.SaveChangesAsync(ct);
 
             await repo.CompleteMatchAndUpdateEloAsync(job.MatchId, outcome, ct);
             await hubContext

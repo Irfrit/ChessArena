@@ -3,8 +3,13 @@ namespace ChessArena.Tests;
 using ChessArena.Application;
 using ChessArena.Domain;
 using ChessArena.Infrastructure;
+using System.Runtime.CompilerServices;
+using ChessArena.Api;
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 
 public class DatabaseTests
 {
@@ -273,5 +278,115 @@ public class DatabaseTests
             }
         );
         await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
+    }
+
+    private sealed class CapturingQueue : IMatchQueue
+    {
+        public TaskCompletionSource<MatchJob> Next { get; } = new(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+
+        public ValueTask EnqueueAsync(MatchJob job, CancellationToken ct = default)
+        {
+            Next.TrySetResult(job);
+            return ValueTask.CompletedTask;
+        }
+
+        public async IAsyncEnumerable<MatchJob> ReadAllAsync(
+            [EnumeratorCancellation] CancellationToken ct = default
+        )
+        {
+            await Task.CompletedTask;
+            yield break;
+        }
+    }
+
+    private sealed class UnusedProviderFactory : IMoveProviderFactory
+    {
+        public IMoveProvider Create(PlayerSpec spec) => throw new NotSupportedException();
+    }
+
+    [Fact]
+    public async Task MatchWorker_StartupRecovery_EnqueuesUnfinishedMatchWithMoves()
+    {
+        await using var conn = new SqliteConnection("DataSource=:memory:");
+        await conn.OpenAsync();
+        var options = new DbContextOptionsBuilder<AppDbContext>().UseSqlite(conn).Options;
+        await using (var seed = new AppDbContext(options))
+        {
+            await seed.Database.EnsureCreatedAsync();
+            var human = new PlayerEntity
+            {
+                Id = Guid.NewGuid(),
+                Name = "RecoverHuman",
+                Isbot = false,
+                PasswordHash = "hash",
+            };
+            var bot = new PlayerEntity
+            {
+                Id = Guid.NewGuid(),
+                Name = "RecoverBot",
+                Isbot = true,
+                DockerImageTag = "recover-bot:latest",
+            };
+            var match = new MatchEntity
+            {
+                Id = Guid.NewGuid(),
+                WhitePlayerId = human.Id,
+                BlackPlayerId = bot.Id,
+                Category = TimeControlCategory.Rapid,
+                InitialSecond = 180,
+                IncrementSeconds = 2,
+                State = MatchLifecycleState.InProgress,
+                Moves =
+                [
+                    new MoveEntity
+                    {
+                        Ply = 1,
+                        RawMove = new Move((int)Square.E2, (int)Square.E4, MoveFlags.DoublePawnPush).Raw,
+                    },
+                    new MoveEntity
+                    {
+                        Ply = 2,
+                        RawMove = new Move((int)Square.E7, (int)Square.E5, MoveFlags.DoublePawnPush).Raw,
+                    },
+                ],
+            };
+            seed.Players.AddRange(human, bot);
+            seed.Matches.Add(match);
+            await seed.SaveChangesAsync();
+
+            var services = new ServiceCollection();
+            services.AddLogging();
+            services.AddSignalR();
+            services.AddDbContext<AppDbContext>(o => o.UseSqlite(conn));
+            services.AddScoped<MatchRepository>();
+            await using var provider = services.BuildServiceProvider();
+
+            var queue = new CapturingQueue();
+            var worker = new MatchWorker(
+                queue,
+                new UnusedProviderFactory(),
+                provider.GetRequiredService<IServiceScopeFactory>(),
+                provider.GetRequiredService<IHubContext<GameHub>>(),
+                new ActiveMatchRegistry(),
+                NullLogger<MatchWorker>.Instance
+            );
+            await worker.StartAsync(CancellationToken.None);
+            MatchJob job = await queue.Next.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await worker.StopAsync(CancellationToken.None);
+
+            Assert.Equal(match.Id, job.MatchId);
+            Assert.Equal(PlayerKind.Human, job.White.Kind);
+            Assert.Equal(PlayerKind.DockerBot, job.Black.Kind);
+            Assert.Equal("recover-bot:latest", job.Black.DockerImageTag);
+            Assert.Equal(TimeSpan.FromSeconds(180), job.TimeControl.InitialTime);
+            Assert.Equal(TimeSpan.FromSeconds(2), job.TimeControl.Increment);
+            Assert.NotNull(job.PriorMoves);
+            Assert.Equal(2, job.PriorMoves!.Count);
+            Assert.Equal((int)Square.E2, job.PriorMoves[0].From);
+            Assert.Equal((int)Square.E4, job.PriorMoves[0].To);
+            Assert.Equal((int)Square.E5, job.PriorMoves[1].To);
+        }
     }
 }

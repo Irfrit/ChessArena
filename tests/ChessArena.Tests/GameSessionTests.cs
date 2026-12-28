@@ -79,12 +79,44 @@ public class GameSessionTests
         );
 
         int movesObserved = 0;
-        session.MovePlayed += _ => movesObserved++;
+        session.MovePlayed += _ =>
+        {
+            movesObserved++;
+            return Task.CompletedTask;
+        };
 
         GameStatus result = await session.RunAsync();
 
         Assert.Equal(GameStatus.WhiteWinsByCheckmate, result);
         Assert.Equal(1, movesObserved);
         Assert.Single(session.Moves);
+    }
+
+    [Fact]
+    public async Task RecoveredMoves_RestorePositionAndTerminalStatusWithoutWaiting()
+    {
+        Move[] fool = [
+            new Move((int)Square.F2, (int)Square.F3),
+            new Move((int)Square.E7, (int)Square.E5, MoveFlags.DoublePawnPush),
+            new Move((int)Square.G2, (int)Square.G4, MoveFlags.DoublePawnPush),
+            new Move((int)Square.D8, (int)Square.H4),
+        ];
+        var session = new GameSession(
+            new SlowBotProvider(),
+            new SlowBotProvider(),
+            TimeControl.Blitz3Plus2,
+            priorMoves: fool
+        );
+
+        Assert.Equal(GameStatus.BlackWinsByCheckmate, session.Status);
+        Assert.Equal(4, session.Moves.Count);
+        Assert.Equal("Qh4#", session.MovesSan[3]);
+        Assert.Equal(
+            "rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3",
+            session.Board.ToFen()
+        );
+
+        GameStatus result = await session.RunAsync().WaitAsync(TimeSpan.FromSeconds(1));
+        Assert.Equal(GameStatus.BlackWinsByCheckmate, result);
     }
 }

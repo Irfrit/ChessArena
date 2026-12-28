@@ -61,7 +61,7 @@ public sealed class GameSession
 
     public object BoardLock { get; } = new();
 
-    public event Action<MovePlayedEvent>? MovePlayed;
+    public event Func<MovePlayedEvent, Task>? MovePlayed;
     public event Action<Guid, GameStatus>? GameEnded;
 
     // Fired once the handshake gate passes (all humans joined) — clocks start now.
@@ -72,7 +72,8 @@ public sealed class GameSession
         IMoveProvider black,
         TimeControl timecontrol,
         Board? initialBoard = null,
-        Guid? id = null
+        Guid? id = null,
+        IReadOnlyList<Move>? priorMoves = null
     )
     {
         _white = white;
@@ -90,6 +91,38 @@ public sealed class GameSession
         Id = id ?? Guid.NewGuid();
         _history[0] = Board.Hash;
         _historyCount = 1;
+
+        if (priorMoves is { Count: > 0 })
+            ReplayPriorMoves(priorMoves);
+    }
+
+    private void ReplayPriorMoves(IReadOnlyList<Move> priorMoves)
+    {
+        Span<Move> legal = stackalloc Move[256];
+        Span<Move> replies = stackalloc Move[256];
+        foreach (Move move in priorMoves)
+        {
+            int legalCount = GameRules.GenerateLegalMoves(Board, legal);
+            string san = SanNotation.FormatWithoutSuffix(Board, move, legal[..legalCount]);
+            if (!Board.MakeMove(move, out UndoState undo))
+                throw new ArgumentException($"Stored move {move.Raw} is illegal in the recovered position.");
+
+            int replyCount = GameRules.GenerateLegalMoves(Board, replies);
+            if (GameRules.IsInCheck(Board, Board.SideToMove))
+                san += replyCount == 0 ? "#" : "+";
+
+            _moves.Add(move);
+            _sans.Add(san);
+            _undoStack.Add(undo);
+            PushHistory(Board.Hash);
+            Status = GameRules.GetStatus(
+                Board,
+                _history.AsSpan(0, _historyCount),
+                replies[..replyCount]
+            );
+            if (Status != GameStatus.InProgress)
+                break;
+        }
     }
 
     // Completes when the turn flips to `side` (or immediately if it's already their turn).
@@ -141,6 +174,9 @@ public sealed class GameSession
 
     public async Task<GameStatus> RunAsync(CancellationToken ct = default)
     {
+        if (Status != GameStatus.InProgress)
+            return EndGame(Status);
+
         // Handshake: clocks must not start until every human player has joined.
         // (Bots are ready instantly — they skip the wait.)
         foreach (var (provider, side) in new[] { (_white, Color.White), (_black, Color.Black) })
@@ -194,7 +230,8 @@ public sealed class GameSession
             if (HasPendingTakeback())
             {
                 UndoLastPair();
-                TakenBack?.Invoke();
+                if (TakenBack is not null)
+                    await TakenBack();
                 continue;
             }
             // Linked CTS cancels if either the server shuts down (ct) or this player's clock runs out.
@@ -218,7 +255,8 @@ public sealed class GameSession
             catch (OperationCanceledException) when (HasPendingTakeback())
             {
                 UndoLastPair();
-                TakenBack?.Invoke();
+                if (TakenBack is not null)
+                    await TakenBack();
                 continue;
             }
             catch (OperationCanceledException) when (HasPendingEndAction())
@@ -276,17 +314,18 @@ public sealed class GameSession
                 _takebackAccepted = false; // any played move lapses a pending takeback acceptance
             }
 
-            MovePlayed?.Invoke(
-                new MovePlayedEvent(
-                    Id,
-                    move,
-                    side,
-                    WhiteRemaining,
-                    BlackRemaining,
-                    _moves.Count,
-                    result.San
-                )
-            );
+            if (MovePlayed is not null)
+                await MovePlayed(
+                    new MovePlayedEvent(
+                        Id,
+                        move,
+                        side,
+                        WhiteRemaining,
+                        BlackRemaining,
+                        _moves.Count,
+                        result.San
+                    )
+                );
 
             PulseTurnWaiters();
         }
@@ -551,5 +590,5 @@ public sealed class GameSession
     private Color? _takebackBy;
     private bool _takebackAccepted;
 
-    public event Action? TakenBack;
+    public event Func<Task>? TakenBack;
 }

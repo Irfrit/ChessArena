@@ -1,6 +1,7 @@
 namespace ChessArena.Application;
 
 using System.Threading.Channels;
+using ChessArena.Domain;
 
 public sealed record MatchJob(
     Guid MatchId,
@@ -8,7 +9,8 @@ public sealed record MatchJob(
     Guid BlackPlayerId,
     PlayerSpec White,
     PlayerSpec Black,
-    TimeControl TimeControl
+    TimeControl TimeControl,
+    IReadOnlyList<Move>? PriorMoves = null
 );
 
 public interface IMatchQueue
