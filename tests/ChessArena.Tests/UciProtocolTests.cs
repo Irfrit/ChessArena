@@ -42,6 +42,18 @@ public class UciProtocolTests
     }
 
     [Fact]
+    public void ParseUci_MalformedInputReturnsNull_InsteadOfThrowing()
+    {
+        var start = Board.FromFen();
+        Assert.Null(UciProtocol.ParseUci("zzzz", start));
+        Assert.Null(UciProtocol.ParseUci("e2e9", start));
+        Assert.Null(UciProtocol.ParseUci("e2", start));
+        Assert.Null(UciProtocol.ParseUci("e2e4q", start));
+        Assert.Null(UciProtocol.ParseUci("e2e4zz", start));
+        Assert.Equal(-1, UciProtocol.ParseSquare("z9"));
+    }
+
+    [Fact]
     public void ParseBestMoveLine_ExtractsMoveAndIgnoresInfoOrNone()
     {
         Assert.Null(UciProtocol.ParseBestMoveLine("info depth 12 score cp 35 pv e2e4 e7e5"));
