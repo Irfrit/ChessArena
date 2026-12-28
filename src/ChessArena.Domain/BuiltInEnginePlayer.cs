@@ -34,7 +34,7 @@ public sealed class BuiltInEnginePlayer : IMoveProvider
 
     private readonly TtEntry[] _tt;
     private readonly ulong _ttMask;
-    private readonly int _maxDepth;
+    private int _maxDepth;
     private readonly ulong[] _hashStack = new ulong[1024];
     // Flat L1-resident move/score stacks indexed by moveStart across plies: avoids .NET's
     // per-call localsinit zero-filling of 768-1,024 B stackalloc buffers on every Negamax/Quiesce.
@@ -57,6 +57,8 @@ public sealed class BuiltInEnginePlayer : IMoveProvider
         _tt = new TtEntry[ttSize];
         _ttMask = (ulong)(ttSize - 1);
     }
+
+    public void Configure(int maxDepth) => _maxDepth = maxDepth;
 
     // Drops all cached positions and move-ordering hints, e.g. between games on a long-lived instance.
     public void ResetTranspositionTable()

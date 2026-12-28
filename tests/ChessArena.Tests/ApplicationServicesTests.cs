@@ -39,6 +39,19 @@ public class ApplicationServicesTests
     }
 
     [Fact]
+    public void MoveProviderFactory_ReusesReleasedBuiltInEngineInstances()
+    {
+        IMoveProviderFactory factory = new MoveProviderFactory(new FakeUciBotFactory());
+        var spec = new PlayerSpec(PlayerKind.BuiltInEngine, MaxDepth: 3);
+
+        var first = (BuiltInEnginePlayer)factory.Create(spec);
+        factory.Release(first);
+        var second = (BuiltInEnginePlayer)factory.Create(spec);
+
+        Assert.Same(first, second);
+    }
+
+    [Fact]
     public async Task MatchQueue_PreservesFifoOrder_AndAppliesBackpressureWhenFull()
     {
         var queue = new MatchQueue(capacity: 1);

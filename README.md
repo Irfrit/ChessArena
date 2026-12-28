@@ -33,7 +33,7 @@ flowchart LR
 | `ChessArena.Application` | `TimeControl`, `EloCalculator`, `GameSession` (clocks, `BoardLock`, live actions), `HumanMoveProvider`, `MoveProviderFactory`, bounded `MatchQueue`, `MatchmakingService`, LINQ `LeaderboardService` | `Domain` |
 | `ChessArena.Infrastructure` | EF Core (`Entities`, `AppDbContext`, `MatchRepository`), `UciProtocol`, hardened Docker `UciDockerBotPlayer`, `PastedBotBuilder` | `Application` |
 | `ChessArena.Api` | Minimal API REST endpoints, `AuthService` (PBKDF2 + HMAC-SHA256), SignalR `GameHub`, `ActiveMatchRegistry`, `MatchWorker`, `InviteExpiryWorker`, `GlobalExceptionHandler`, Serilog | `Application`, `Infrastructure` |
-| `ChessArena.Tests` | 182 xUnit tests (Domain engine/`Perft`/Zobrist/SAN, `HumanMoveProvider`, `MatchmakingService`, `PastedBotBuilder`, SQLite EF Core, SignalR `GameHub` behaviour, full `WebApplicationFactory` HTTP API specs) | `Domain`, `Application`, `Infrastructure`, `Api` |
+| `ChessArena.Tests` | 183 xUnit tests (Domain engine/`Perft`/Zobrist/SAN, `HumanMoveProvider`, `MatchmakingService`, `PastedBotBuilder`, SQLite EF Core, SignalR `GameHub` behaviour, full `WebApplicationFactory` HTTP API specs) | `Domain`, `Application`, `Infrastructure`, `Api` |
 | `ChessArena.Benchmarks` | `BenchmarkDotNet` and multi-threaded load harness (Lazy/`PEXT`/Magic/Fancy Magic, Naive vs. Bitboard MoveGen, `lock+Queue` vs. `Channel`) | `Domain`, `Application` |
 | `frontend/` | Svelte 5, TypeScript, `chessground`, and `@microsoft/signalr` client (16 Vitest tests) | REST + SignalR |
 
@@ -52,7 +52,7 @@ flowchart LR
 | EF Core persistence | `AppDbContext` Fluent API (composite unique indexes, explicit FKs), PostgreSQL (`Npgsql`) and SQLite, atomic Elo transactions (`OrderBy(r => r.PlayerId)` deadlock avoidance), atomic `ExecuteUpdateAsync` invite join |
 | Error handling and validation | `GlobalExceptionHandler` (`IExceptionHandler`) mapping domain, auth, and not-found errors to RFC 7807 `ProblemDetails` JSON, `409 Conflict` duplicate checks, and `401`/`403` auth and ticket-ownership checks |
 | Logging | `Serilog.AspNetCore` structured application and exception logging, with ASP.NET request logging raised to `Warning` |
-| Automated behaviour tests | 182/182 xUnit tests (`Perft`, Zobrist, SAN, EF Core, SignalR Hub, HTTP API) and 16/16 Vitest frontend tests |
+| Automated behaviour tests | 183/183 xUnit tests (`Perft`, Zobrist, SAN, EF Core, SignalR Hub, HTTP API) and 16/16 Vitest frontend tests |
 | Benchmarks | `BenchmarkDotNet` (`[MemoryDiagnoser]`, `0 B` allocated) and a multi-threaded contention harness |
 
 ### External NuGet packages
@@ -74,6 +74,7 @@ flowchart LR
 - `Board` uses a hybrid bitboard and mailbox layout: 12 flat `ulong` piece bitboards (`(int)color * 6 + (int)type`), 3 precomputed occupancies (`White`, `Black`, `All`), and a `byte[64]` mailbox for `O(1)` capture and piece-type lookups. Coordinates use Little-Endian Rank-File (`A1 = 0 .. H8 = 63`).
 - `GeneratedSliderAttackTables.cs` bakes precomputed magic/PEXT tables into source for instant startup. `GeneratePseudoLegalMoves` writes into a caller-owned `stackalloc Move[256]` (`Span<Move>`) using `BitOperations.TrailingZeroCount` (`tzcnt`) and `bb &= bb - 1`. Perft is verified to the exact node on Startpos Depth 5 (`4,865,609`) and Kiwipete Depth 4 (`4,085,603`).
 - `PutPiece`, `RemovePiece`, and `MakeMove` update `Board.Hash` in `O(1)` via XOR. `SanNotation` formats full disambiguated algebraic notation (`Raxd1+`, `e8=Q#`), and `GameRules.GetStatus` checks FIDE end conditions in priority order (checkmate and stalemate before 50-move, 3-fold repetition, and insufficient material).
+- `MoveProviderFactory` pools released `BuiltInEnginePlayer` instances (up to 8, clearing the TT between games) so matches do not allocate a fresh 4 MiB table per game.
 - `BuiltInEnginePlayer` implements `IMoveProvider` with material and Piece-Square Tables (`sq ^ 56` rank mirroring), Iterative Deepening, Negamax with Alpha-Beta pruning, MVV-LVA move ordering, Quiescence search at `depth == 0`, and a 262,144-entry Transposition Table packed into 16-byte entries. The search keeps a running white-positive score: it is seeded once from `Evaluator.WhiteScore`, updated per make/unmake by `Evaluator.MoveDelta`, and read directly at leaves, so evaluation is O(1) instead of walking every piece.
 
 ### 2. Application layer (`ChessArena.Application`)
@@ -333,8 +334,8 @@ Uses local SQLite (`chessarena.db`) by default; set `ConnectionStrings__Postgres
 - [x] Chess engine (`ChessArena.Domain`): 2-byte `Move`, hybrid bitboard+mailbox `Board` and FEN, precomputed Lazy/`PEXT`/Plain/Fancy Magic attacks, zero-alloc `MoveGenerator`, `MakeMove`/`UnmakeMove`, `Perft` (Startpos D5 and Kiwipete D4), incremental Zobrist, SAN notation, FIDE `GameRules`, `Evaluator`, `IMoveProvider`, `BuiltInEnginePlayer`
 - [x] Application layer (`ChessArena.Application`): `TimeControl`, `EloCalculator`, `GameSession` (monotonic clocks, `BoardLock`, live controls, Observer events), `HumanMoveProvider` handshake, `MoveProviderFactory`, bounded `MatchQueue`, `MatchmakingService`, LINQ `LeaderboardService`
 - [x] Infrastructure layer (`ChessArena.Infrastructure`): EF Core PostgreSQL/SQLite (`Entities`, `AppDbContext`, `MatchRepository` idempotent atomic Elo and unrated rules), `UciProtocol`, hardened Docker `UciDockerBotPlayer`, `PastedBotBuilder`
-- [x] API and real-time layer (`ChessArena.Api`): Minimal API REST endpoints, `AuthService`, `PositionEvalService`, SignalR `GameHub`, `ActiveMatchRegistry`, `MatchWorker`, `InviteExpiryWorker`, `GlobalExceptionHandler`, Serilog (182/182 passing)
-- [x] Frontend: Svelte 5 and `chessground` live board, spectator/review eval bar, match history tab with move-by-move replay, lobby, bot code editor, invite links, matchmaking, leaderboard (16/16 passing)
+- [x] API and real-time layer (`ChessArena.Api`): Minimal API REST endpoints, `AuthService`, `PositionEvalService`, SignalR `GameHub`, `ActiveMatchRegistry`, `MatchWorker`, `InviteExpiryWorker`, `GlobalExceptionHandler`, Serilog (183/183 passing)
+- [x] Frontend: Svelte 5 and `chessground` live board, spectator/review eval bar, match history tab with move-by-move replay, lobby, bot code editor, invite links, matchmaking, leaderboard (183/183 passing)
 - [x] Benchmarks: hardware vs. microcoded `PEXT`, Naive vs. Bitboard MoveGen (15-iteration CI), `lock+Queue` vs. `Channel` under load
 
 ## Author and division of work

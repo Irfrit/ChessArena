@@ -125,6 +125,10 @@ public sealed class MatchWorker(
         finally
         {
             registry.TryRemove(job.MatchId);
+            if (white is not null)
+                providerFactory.Release(white);
+            if (black is not null)
+                providerFactory.Release(black);
             if (white is IAsyncDisposable w)
                 await w.DisposeAsync();
             if (black is IAsyncDisposable b)

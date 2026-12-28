@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using ChessArena.Domain;
 
 namespace ChessArena.Application;
@@ -20,15 +21,24 @@ public interface IUciBotFactory
 public interface IMoveProviderFactory
 {
     public IMoveProvider Create(PlayerSpec player);
+    public void Release(IMoveProvider provider);
 }
 
 public sealed class MoveProviderFactory(IUciBotFactory uciBotFactory) : IMoveProviderFactory
 {
+    private const int MaxPooledEngines = 8;
+    private readonly ConcurrentBag<BuiltInEnginePlayer> _enginePool = [];
+
     public IMoveProvider Create(PlayerSpec spec)
     {
         switch (spec.Kind)
         {
             case PlayerKind.BuiltInEngine:
+                if (_enginePool.TryTake(out BuiltInEnginePlayer? pooled))
+                {
+                    pooled.Configure(spec.MaxDepth);
+                    return pooled;
+                }
                 return new BuiltInEnginePlayer(spec.MaxDepth);
             case PlayerKind.DockerBot:
                 if (string.IsNullOrWhiteSpace(spec.DockerImageTag))
@@ -42,5 +52,14 @@ public sealed class MoveProviderFactory(IUciBotFactory uciBotFactory) : IMovePro
             default:
                 throw new ArgumentOutOfRangeException(nameof(spec.Kind));
         }
+    }
+
+    public void Release(IMoveProvider provider)
+    {
+        if (provider is not BuiltInEnginePlayer engine || _enginePool.Count >= MaxPooledEngines)
+            return;
+
+        engine.ResetTranspositionTable();
+        _enginePool.Add(engine);
     }
 }
