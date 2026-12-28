@@ -33,17 +33,13 @@ public static class UciProtocol
     public static int ParseSquare(ReadOnlySpan<char> s)
     {
         if (s.Length != 2)
-        {
-            throw new ArgumentException("Invalid square format");
-        }
+            return -1;
 
         int file = s[0] - 'a';
         int rank = s[1] - '1';
+        if ((uint)file > 7 || (uint)rank > 7)
+            return -1;
 
-        if (file < 0 || file > 7 || rank < 0 || rank > 7)
-        {
-            throw new ArgumentException("Invalid square format");
-        }
         return rank * 8 + file;
     }
 
@@ -72,7 +68,7 @@ public static class UciProtocol
         int from = ParseSquare(uci.AsSpan(0, 2));
         int to = ParseSquare(uci.AsSpan(2, 2));
 
-        if (to == -1 || from == -1)
+        if (from < 0 || to < 0)
         {
             return null;
         }
