@@ -12,6 +12,7 @@ public sealed class BuiltInEnginePlayer : IMoveProvider
     private const int MateScore = 50_000;
     private const int MateThreshold = 49_000;
     private const int MaxPly = 128;
+    private const int DeltaMargin = 200;
 
     private enum TtFlag : byte
     {
@@ -408,6 +409,17 @@ public sealed class BuiltInEnginePlayer : IMoveProvider
             if (captureCount > 1)
                 PickNextMove(moves, scores, i, captureCount);
             Move move = moves[i];
+            // Even winning the captured piece cannot raise alpha: save the recursive search.
+            // Promotions and mate searches are never pruned.
+            if (!move.IsPromotion && alpha < MateThreshold)
+            {
+                int capturedValue = move.Flags == MoveFlags.EnPassant
+                    ? Evaluator.PieceValues[(int)PieceType.Pawn]
+                    : Evaluator.PieceValuesByIndex[board.Mailbox[move.To]];
+                if (standPat + capturedValue + DeltaMargin <= alpha)
+                    continue;
+            }
+
             int evalBefore = _eval;
             int evalDelta = Evaluator.MoveDelta(board, move);
 
