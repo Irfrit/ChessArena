@@ -66,4 +66,37 @@ public class EngineTests
 
         Assert.True(board.MakeMove(best, out _));
     }
+
+    [Fact]
+    public async Task BuiltInEngine_Search_DoesNotMutateSharedBoard()
+    {
+        const string fen = "r1bq1rk1/pp2bppp/2n1pn2/2pp4/3P1B2/2PBPN2/PP1N1PPP/R2Q1RK1 w - - 0 1";
+        var board = Board.FromFen(fen);
+        ulong initialHash = board.Hash;
+        ulong initialOccupancy = board.Occupancies[2];
+        var engine = new BuiltInEnginePlayer();
+
+        Task<EngineEval> search = Task.Run(() =>
+            engine.EvaluatePosition(
+                board,
+                maxDepth: 64,
+                timeLimit: TimeSpan.FromMilliseconds(200)
+            )
+        );
+
+        bool mutated = false;
+        while (!search.IsCompleted && !mutated)
+        {
+            mutated =
+                Volatile.Read(ref board.Occupancies[2]) != initialOccupancy
+                || board.SideToMove != Color.White;
+            if (!mutated)
+                Thread.Yield();
+        }
+
+        await search;
+        Assert.False(mutated);
+        Assert.Equal(fen, board.ToFen());
+        Assert.Equal(initialHash, board.Hash);
+    }
 }

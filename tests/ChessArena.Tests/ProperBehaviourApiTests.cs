@@ -83,6 +83,141 @@ public class ProperBehaviourApiTests : IClassFixture<ChessArenaApiFactory>
     }
 
     [Fact]
+    public async Task CreateMatch_GuestCannotQueueEngineMatchBetweenAccounts()
+    {
+        var alice = await RegisterAsync("GuestMatchAlice");
+        var bob = await RegisterAsync("GuestMatchBob");
+        var guestRes = await _client.PostAsync("/api/auth/guest", null);
+        guestRes.EnsureSuccessStatusCode();
+        var guest = (await guestRes.Content.ReadFromJsonAsync<AuthResult>())!;
+
+        var req = new HttpRequestMessage(HttpMethod.Post, "/api/matches")
+        {
+            Content = JsonContent.Create(MatchBody(alice.Id, bob.Id)),
+        };
+        req.Headers.Authorization = new("Bearer", guest.Token);
+
+        var res = await _client.SendAsync(req);
+
+        Assert.Equal(HttpStatusCode.Forbidden, res.StatusCode);
+    }
+
+    [Fact]
+    public async Task CreateMatch_HumanPlayerWithEngineSpec_IsRejected400()
+    {
+        var alice = await RegisterAsync("EngineSpecAlice");
+        var bob = await RegisterAsync("EngineSpecBob");
+        var req = new HttpRequestMessage(HttpMethod.Post, "/api/matches")
+        {
+            Content = JsonContent.Create(MatchBody(alice.Id, bob.Id)),
+        };
+        req.Headers.Authorization = new("Bearer", alice.Token);
+
+        var res = await _client.SendAsync(req);
+
+        Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
+    }
+
+    [Fact]
+    public async Task CreateMatch_HumanVsBot_IsAcceptedAndUnranked()
+    {
+        var alice = await RegisterAsync("HumanBotAlice");
+        var players = await _client.GetFromJsonAsync<JsonElement>("/api/players");
+        string botId = players
+            .EnumerateArray()
+            .Single(p => p.GetProperty("name").GetString() == "Built-in Engine")
+            .GetProperty("id")
+            .GetString()!;
+        var body = new
+        {
+            whitePlayerId = alice.Id,
+            blackPlayerId = botId,
+            initialSeconds = 180,
+            incrementSeconds = 2,
+            white = new { kind = 2, dockerImageTag = (string?)null, maxDepth = 3 },
+            black = new { kind = 0, dockerImageTag = (string?)null, maxDepth = 3 },
+        };
+        var req = new HttpRequestMessage(HttpMethod.Post, "/api/matches")
+        {
+            Content = JsonContent.Create(body),
+        };
+        req.Headers.Authorization = new("Bearer", alice.Token);
+
+        var res = await _client.SendAsync(req);
+
+        Assert.Equal(HttpStatusCode.Accepted, res.StatusCode);
+        var created = await res.Content.ReadFromJsonAsync<JsonElement>();
+        string matchId = created.GetProperty("id").GetString()!;
+        var summary = await _client.GetFromJsonAsync<JsonElement>($"/api/matches/{matchId}");
+        Assert.False(summary.GetProperty("isRanked").GetBoolean());
+    }
+
+    [Fact]
+    public async Task CreateMatch_HumanVsHuman_IsServerMarkedUnranked()
+    {
+        var alice = await RegisterAsync("DirectHumanAlice");
+        var bob = await RegisterAsync("DirectHumanBob");
+        var body = new
+        {
+            whitePlayerId = alice.Id,
+            blackPlayerId = bob.Id,
+            initialSeconds = 61,
+            incrementSeconds = 0,
+            white = new { kind = 2, dockerImageTag = (string?)null, maxDepth = 3 },
+            black = new { kind = 2, dockerImageTag = (string?)null, maxDepth = 3 },
+        };
+        var req = new HttpRequestMessage(HttpMethod.Post, "/api/matches")
+        {
+            Content = JsonContent.Create(body),
+        };
+        req.Headers.Authorization = new("Bearer", alice.Token);
+
+        var res = await _client.SendAsync(req);
+
+        Assert.Equal(HttpStatusCode.Accepted, res.StatusCode);
+        var created = await res.Content.ReadFromJsonAsync<JsonElement>();
+        var summary = await _client.GetFromJsonAsync<JsonElement>(
+            $"/api/matches/{created.GetProperty("id").GetString()}"
+        );
+        Assert.False(summary.GetProperty("isRanked").GetBoolean());
+    }
+
+    [Fact]
+    public async Task CreateMatch_BotSpecCannotInjectDockerImageTag()
+    {
+        var alice = await RegisterAsync("DockerSpecAlice");
+        var players = await _client.GetFromJsonAsync<JsonElement>("/api/players");
+        string botId = players
+            .EnumerateArray()
+            .Single(p => p.GetProperty("name").GetString() == "Built-in Engine")
+            .GetProperty("id")
+            .GetString()!;
+        var body = new
+        {
+            whitePlayerId = alice.Id,
+            blackPlayerId = botId,
+            initialSeconds = 180,
+            incrementSeconds = 2,
+            white = new { kind = 2, dockerImageTag = (string?)null, maxDepth = 3 },
+            black = new
+            {
+                kind = 1,
+                dockerImageTag = "evil/not-a-bot:latest",
+                maxDepth = 3,
+            },
+        };
+        var req = new HttpRequestMessage(HttpMethod.Post, "/api/matches")
+        {
+            Content = JsonContent.Create(body),
+        };
+        req.Headers.Authorization = new("Bearer", alice.Token);
+
+        var res = await _client.SendAsync(req);
+
+        Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
+    }
+
+    [Fact]
     public async Task Login_MissingFields_IsClientErrorNot500()
     {
         var res = await _client.PostAsJsonAsync(
