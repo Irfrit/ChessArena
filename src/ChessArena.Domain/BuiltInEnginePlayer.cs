@@ -12,6 +12,7 @@ public sealed class BuiltInEnginePlayer : IMoveProvider
     private const int MateScore = 50_000;
     private const int MateThreshold = 49_000;
     private const int MaxPly = 128;
+    private const int DeltaMargin = 200;
 
     private enum TtFlag : byte
     {
@@ -35,6 +36,8 @@ public sealed class BuiltInEnginePlayer : IMoveProvider
     private readonly TtEntry[] _tt;
     private readonly ulong _ttMask;
     private readonly int _maxDepth;
+    // Search mutates positions via MakeMove/UnmakeMove; keep those changes off the caller's live board.
+    private readonly Board _searchBoard = new();
     private readonly ulong[] _hashStack = new ulong[1024];
     // Flat L1-resident move/score stacks indexed by moveStart across plies: avoids .NET's
     // per-call localsinit zero-filling of 768-1,024 B stackalloc buffers on every Negamax/Quiesce.
@@ -95,6 +98,9 @@ public sealed class BuiltInEnginePlayer : IMoveProvider
         CancellationToken ct = default
     )
     {
+        _searchBoard.CopyFrom(board);
+        board = _searchBoard;
+
         Span<Move> rootLegal = stackalloc Move[256];
         int legalCount = GameRules.GenerateLegalMoves(board, rootLegal);
         if (legalCount == 0)
@@ -452,6 +458,17 @@ public sealed class BuiltInEnginePlayer : IMoveProvider
             if (captureCount > 1)
                 PickNextMove(moves, scores, i, captureCount);
             Move move = moves[i];
+            // Even winning the captured piece cannot raise alpha: save the recursive search.
+            // Promotions and mate searches are never pruned.
+            if (!move.IsPromotion && alpha < MateThreshold)
+            {
+                int capturedValue = move.Flags == MoveFlags.EnPassant
+                    ? Evaluator.PieceValues[(int)PieceType.Pawn]
+                    : Evaluator.PieceValuesByIndex[board.Mailbox[move.To]];
+                if (standPat + capturedValue + DeltaMargin <= alpha)
+                    continue;
+            }
+
             int evalBefore = _eval;
             int evalDelta = Evaluator.MoveDelta(board, move);
 
