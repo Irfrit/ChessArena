@@ -66,7 +66,6 @@ public sealed class MatchWorker(
                 black as HumanMoveProvider
             );
             active.RefreshSnapshot(); // initial cache, built before the session starts mutating
-            registry.TryAdd(active);
             string group = job.MatchId.ToString();
 
             // Handshake released: rebroadcast a fresh snapshot so clients rebase
@@ -100,6 +99,7 @@ public sealed class MatchWorker(
                 _ = hubContext.Clients.Group(group).SendAsync("MovePlayed", payload, ct);
             };
 
+            registry.TryAdd(active);
             GameStatus outcome = await session.RunAsync(ct);
 
             for (int i = 0; i < session.Moves.Count; i++)

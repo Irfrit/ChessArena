@@ -5,7 +5,12 @@ using Microsoft.AspNetCore.SignalR;
 namespace ChessArena.Api;
 
 // SignalR rooms keyed by matchId: supports live spectating and authenticated human move submission.
-public sealed class GameHub(ActiveMatchRegistry registry, AuthService auth) : Hub
+public sealed class GameHub(
+    ActiveMatchRegistry registry,
+    AuthService auth,
+    IHubContext<GameHub> hubContext,
+    ILogger<GameHub> logger
+) : Hub
 {
     // Budget for a submission that arrives just before the turn flips to the submitter.
     private static readonly TimeSpan TurnWaitTimeout = TimeSpan.FromSeconds(2);
@@ -14,47 +19,68 @@ public sealed class GameHub(ActiveMatchRegistry registry, AuthService auth) : Hu
     {
         await Groups.AddToGroupAsync(Context.ConnectionId, matchId.ToString());
 
-        // The worker registers the match asynchronously after dequeuing the job, so a
-        // fast joiner may arrive before registration. Wait briefly for it — the client's
-        // invoke() simply completes when this handler returns, snapshot included.
+        Guid? playerId = null;
+        if (!string.IsNullOrWhiteSpace(token))
+        {
+            try
+            {
+                playerId = auth.ValidateToken(token)?.PlayerId;
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or FormatException)
+            {
+                // Spectator or invalid token: not a player-ready signal.
+            }
+        }
+
         // Snapshots come from the cache built on the game thread — hub threads never
         // read the live board (that was the corruption race).
+        if (registry.TryGet(matchId, out var active) && active?.GetCachedSnapshot() is { } snapshot)
+        {
+            await Clients.Caller.SendAsync("MatchState", snapshot);
+            if (playerId is Guid pid)
+                MarkReady(active, pid);
+            return;
+        }
+
+        // The worker may still be queued behind other games. Do not hold the hub
+        // invocation open or give up after a fixed poll budget: deliver the snapshot
+        // and ready signal as soon as the match is registered.
+        string connectionId = Context.ConnectionId;
+        CancellationToken aborted = Context.ConnectionAborted;
+        _ = DeliverWhenRegisteredAsync(matchId, connectionId, playerId, aborted);
+    }
+
+    private async Task DeliverWhenRegisteredAsync(
+        Guid matchId,
+        string connectionId,
+        Guid? playerId,
+        CancellationToken ct
+    )
+    {
         try
         {
-            ActiveMatch? active = null;
-            for (int i = 0; i < 100; i++)
-            {
-                if (registry.TryGet(matchId, out active) && active?.GetCachedSnapshot() is not null)
-                    break;
-                await Task.Delay(50, Context.ConnectionAborted);
-            }
-
-            if (active?.GetCachedSnapshot() is { } snapshot)
-                await Clients.Caller.SendAsync("MatchState", snapshot);
-
-            if (!string.IsNullOrWhiteSpace(token) && active is not null)
-            {
-                try
-                {
-                    var user = auth.ValidateToken(token);
-                    if (user is not null)
-                    {
-                        if (user.Value.PlayerId == active.WhitePlayerId)
-                            active.WhiteHuman?.MarkReady();
-                        else if (user.Value.PlayerId == active.BlackPlayerId)
-                            active.BlackHuman?.MarkReady();
-                    }
-                }
-                catch (Exception ex) when (ex is UnauthorizedAccessException or FormatException)
-                {
-                    // Spectator or invalid token: not a player-ready signal.
-                }
-            }
+            ActiveMatch active = await registry.WaitForMatchAsync(matchId, ct);
+            if (playerId is Guid pid)
+                MarkReady(active, pid);
+            if (active.GetCachedSnapshot() is { } snapshot)
+                await hubContext.Clients.Client(connectionId).SendAsync("MatchState", snapshot, ct);
         }
         catch (OperationCanceledException)
         {
             // Client disconnected/rejoined while waiting — nothing to send.
         }
+        catch (Exception ex)
+        {
+            logger.LogDebug(ex, "Deferred JoinMatch failed for {MatchId}.", matchId);
+        }
+    }
+
+    private static void MarkReady(ActiveMatch active, Guid playerId)
+    {
+        if (playerId == active.WhitePlayerId)
+            active.WhiteHuman?.MarkReady();
+        else if (playerId == active.BlackPlayerId)
+            active.BlackHuman?.MarkReady();
     }
 
     public Task LeaveMatch(Guid matchId) =>
