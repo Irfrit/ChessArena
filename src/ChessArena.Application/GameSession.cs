@@ -39,19 +39,21 @@ public sealed class GameSession
     private DateTimeOffset _turnStartedAt = DateTimeOffset.UtcNow;
     private TimeSpan _turnBaseWhite;
     private TimeSpan _turnBaseBlack;
+    private volatile bool _started;
 
     private readonly object _turnGate = new();
     private TaskCompletionSource? _turnWaiter;
 
-    // Remainig time as of *now*: the side to move ticks down from its base at turn start.
+    // Remaining time as of *now*: the side to move ticks down from its base at turn start,
+    // and clocks stay frozen until the ready handshake completes.
 
     public TimeSpan WhiteRemainingNow =>
-        Board.SideToMove == Color.White && Status == GameStatus.InProgress
+        _started && Board.SideToMove == Color.White && Status == GameStatus.InProgress
             ? MaxZero(_turnBaseWhite - (DateTimeOffset.UtcNow - _turnStartedAt))
             : WhiteRemaining;
 
     public TimeSpan BlackRemainingNow =>
-        Board.SideToMove == Color.Black && Status == GameStatus.InProgress
+        _started && Board.SideToMove == Color.Black && Status == GameStatus.InProgress
             ? MaxZero(_turnBaseBlack - (DateTimeOffset.UtcNow - _turnStartedAt))
             : BlackRemaining;
 
@@ -214,6 +216,10 @@ public sealed class GameSession
             }
         }
 
+        _turnBaseWhite = WhiteRemaining;
+        _turnBaseBlack = BlackRemaining;
+        _turnStartedAt = DateTimeOffset.UtcNow;
+        _started = true;
         Started?.Invoke();
 
         while (Status == GameStatus.InProgress)
@@ -582,7 +588,15 @@ public sealed class GameSession
         {
             _takebackBy = null;
             _takebackAccepted = false;
+            _drawOfferBy = null;
         }
+
+        (_white as HumanMoveProvider)?.ClearBufferedMove();
+        (_black as HumanMoveProvider)?.ClearBufferedMove();
+
+        _turnBaseWhite = WhiteRemaining;
+        _turnBaseBlack = BlackRemaining;
+        _turnStartedAt = DateTimeOffset.UtcNow;
 
         PulseTurnWaiters();
     }

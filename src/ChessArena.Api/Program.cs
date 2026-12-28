@@ -279,7 +279,7 @@ app.MapPost(
 app.MapGet(
     "/api/matches/live",
     (ActiveMatchRegistry registry) =>
-        registry.ListAll().Select(m => m.GetCachedSnapshot()).OfType<MatchSnapshot>().ToList()
+        registry.ListAll().Select(m => m.GetLiveSnapshot()).OfType<MatchSnapshot>().ToList()
 );
 
 app.MapPost(

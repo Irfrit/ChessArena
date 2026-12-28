@@ -59,6 +59,37 @@ public sealed class ActiveMatch(
 
     public MatchSnapshot? GetCachedSnapshot() => _cachedSnapshot;
 
+    // Projects the cached snapshot's remaining time to UtcNow without touching the live Board,
+    // so late joiners and spectators receive accurate mid-turn clocks without wall-clock skew.
+    public MatchSnapshot? GetLiveSnapshot()
+    {
+        MatchSnapshot? snap = _cachedSnapshot;
+        if (snap is null)
+            return null;
+
+        long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        if (snap.Status != nameof(GameStatus.InProgress) || !snap.ReadyWhite || !snap.ReadyBlack)
+            return snap with { ServerNowMs = nowMs };
+
+        long elapsedMs = Math.Max(0, nowMs - snap.ServerNowMs);
+        TimeSpan elapsed = TimeSpan.FromMilliseconds(elapsedMs);
+        TimeSpan white =
+            snap.SideToMove == nameof(Color.White)
+                ? (snap.WhiteRemaining > elapsed ? snap.WhiteRemaining - elapsed : TimeSpan.Zero)
+                : snap.WhiteRemaining;
+        TimeSpan black =
+            snap.SideToMove == nameof(Color.Black)
+                ? (snap.BlackRemaining > elapsed ? snap.BlackRemaining - elapsed : TimeSpan.Zero)
+                : snap.BlackRemaining;
+
+        return snap with
+        {
+            WhiteRemaining = white,
+            BlackRemaining = black,
+            ServerNowMs = nowMs,
+        };
+    }
+
     // Rebuilds the cached snapshot from the live board. Call only under GameSession.BoardLock;
     // hub threads read GetCachedSnapshot instead so they never race board make/unmake.
     public void RefreshSnapshot() => _cachedSnapshot = BuildSnapshot();

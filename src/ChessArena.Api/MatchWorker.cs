@@ -144,7 +144,7 @@ public sealed class MatchWorker(
                     active.RefreshSnapshot();
                 _ = hubContext
                     .Clients.Group(group)
-                    .SendAsync("MatchState", active.GetCachedSnapshot(), ct);
+                    .SendAsync("MatchState", active.GetLiveSnapshot(), ct);
             };
 
             session.TakenBack += async () =>
@@ -156,7 +156,7 @@ public sealed class MatchWorker(
                     active.RefreshSnapshot();
                 _ = hubContext
                     .Clients.Group(group)
-                    .SendAsync("MatchState", active.GetCachedSnapshot(), ct);
+                    .SendAsync("MatchState", active.GetLiveSnapshot(), ct);
             };
 
             session.MovePlayed += async e =>

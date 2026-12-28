@@ -15,6 +15,7 @@
     myColor = 'none',
     legalDests = {},
     inCheck = false,
+    checkmate = false,
     ready = true,
     onMove,
   }: {
@@ -25,6 +26,7 @@
     myColor?: Color | 'none';
     legalDests?: Record<string, string[]>;
     inCheck?: boolean;
+    checkmate?: boolean;
     ready?: boolean;
     onMove?: (uci: string) => void;
   } = $props();
@@ -132,7 +134,7 @@
   });
 </script>
 
-<div class="board-wrap">
+<div class="board-wrap" class:checkmate>
   <div bind:this={container} class="board"></div>
   {#if promoMove}
     <div
@@ -214,5 +216,12 @@
     box-shadow:
       inset 0 0 0 4px rgba(220, 38, 38, 0.95),
       inset 0 0 28px rgba(220, 38, 38, 0.6);
+  }
+  /* Bold crimson outline and tint around the checkmated king when the game ends. */
+  .board-wrap.checkmate :global(cg-board square.check) {
+    background: rgba(220, 38, 38, 0.35);
+    box-shadow:
+      inset 0 0 0 5px #ef4444,
+      inset 0 0 26px rgba(220, 38, 38, 0.8);
   }
 </style>

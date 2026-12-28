@@ -119,4 +119,99 @@ public class GameSessionTests
         GameStatus result = await session.RunAsync().WaitAsync(TimeSpan.FromSeconds(1));
         Assert.Equal(GameStatus.BlackWinsByCheckmate, result);
     }
+
+    [Fact]
+    public async Task RunAsync_ReadyHandshakeDelay_DoesNotSubtractClockBeforeStart()
+    {
+        var white = new HumanMoveProvider();
+        var black = new HumanMoveProvider();
+        var initial = TimeSpan.FromSeconds(60);
+        var session = new GameSession(white, black, new TimeControl(initial, TimeSpan.Zero));
+
+        TimeSpan? whiteAtStarted = null;
+        var startedTcs = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        session.Started += () =>
+        {
+            whiteAtStarted = session.WhiteRemainingNow;
+            startedTcs.TrySetResult();
+        };
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        Task<GameStatus> runTask = session.RunAsync(cts.Token);
+
+        await Task.Delay(250, cts.Token);
+        // Clock must remain completely frozen before both players click Ready.
+        Assert.Equal(initial, session.WhiteRemainingNow);
+        Assert.Equal(initial, session.BlackRemainingNow);
+
+        white.MarkReady();
+        black.MarkReady();
+
+        await startedTcs.Task.WaitAsync(cts.Token);
+        Assert.NotNull(whiteAtStarted);
+        // Started snapshot must carry the full initial clock, not (initial - handshakeDelay).
+        Assert.True(
+            whiteAtStarted!.Value >= initial - TimeSpan.FromMilliseconds(100),
+            $"Expected near-full clock on Started, got {whiteAtStarted.Value}"
+        );
+
+        session.TryResign(Color.White);
+        await runTask;
+    }
+
+    [Fact]
+    public async Task Takeback_ClearsBufferedMoveAndKeepsGameInProgress()
+    {
+        var white = new HumanMoveProvider();
+        var black = new HumanMoveProvider();
+        var session = new GameSession(
+            white,
+            black,
+            new TimeControl(TimeSpan.FromSeconds(60), TimeSpan.Zero)
+        );
+
+        var movePlayed = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var takenBack = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        session.MovePlayed += _ =>
+        {
+            movePlayed.TrySetResult();
+            return Task.CompletedTask;
+        };
+        session.TakenBack += () =>
+        {
+            takenBack.TrySetResult();
+            return Task.CompletedTask;
+        };
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        Task<GameStatus> runTask = session.RunAsync(cts.Token);
+
+        white.MarkReady();
+        black.MarkReady();
+
+        // White plays e2e3 (quiet single push, default flags)
+        Assert.True(white.TrySubmitMove(new Move((int)Square.E2, (int)Square.E3)));
+        await movePlayed.Task.WaitAsync(cts.Token);
+
+        // Buffer a move on White that would be illegal on the rewound starting board (e3 -> e4).
+        Assert.True(white.TrySubmitMove(new Move((int)Square.E3, (int)Square.E4)));
+
+        Assert.True(session.TryOfferTakeback(Color.White));
+        Assert.True(session.TryAcceptTakeback(Color.Black));
+        await takenBack.Task.WaitAsync(cts.Token);
+
+        // Give the game loop a moment to ensure the cleared buffered move isn't played.
+        await Task.Delay(50, cts.Token);
+        Assert.Equal(GameStatus.InProgress, session.Status);
+        Assert.Empty(session.Moves);
+
+        session.TryResign(Color.White);
+        Assert.Equal(GameStatus.BlackWinsByResignation, await runTask);
+    }
 }

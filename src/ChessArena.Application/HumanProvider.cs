@@ -84,12 +84,20 @@ public sealed class HumanMoveProvider : IMoveProvider
         }
     }
 
+    public void ClearBufferedMove()
+    {
+        lock (_gate)
+        {
+            _buffered = null;
+        }
+    }
+
     // Clocks stay paused until GameHub.JoinMatch marks this player ready.
     private readonly TaskCompletionSource _ready = new(
         TaskCreationOptions.RunContinuationsAsynchronously
     );
 
-    public void MarkReady() => _ready.TrySetResult();
+    public bool MarkReady() => _ready.TrySetResult();
 
     public Task WaitReadyAsync(CancellationToken ct) => _ready.Task.WaitAsync(ct);
 

@@ -24,6 +24,7 @@
     isReviewing: boolean;
     legalDests: Record<string, string[]>;
     inCheck: boolean;
+    checkmate: boolean;
     bothReady: boolean;
     handleHumanMove: (uci: string) => void;
     bottomIsTurn: boolean;
@@ -35,7 +36,7 @@
     myReadySide: boolean;
     myReadyClicked: boolean;
     handleReady: () => void;
-    copyInviteLink: () => void;
+    copyMatchLink: (kind: 'invite' | 'spectate') => void;
     inviteCopied: boolean;
     handleClaimInvite: () => void;
     inviteBusy: boolean;
@@ -90,6 +91,7 @@
     isReviewing,
     legalDests,
     inCheck,
+    checkmate,
     bothReady,
     handleHumanMove,
     bottomIsTurn,
@@ -101,7 +103,7 @@
     haveSnapshot,
     myReadySide,
     handleReady,
-    copyInviteLink,
+    copyMatchLink,
     inviteCopied,
     handleClaimInvite,
     inviteBusy,
@@ -164,7 +166,8 @@
             {turnColor}
             myColor={isReviewing ? 'none' : myColor}
             legalDests={isReviewing ? {} : legalDests}
-            inCheck={isReviewing ? false : inCheck}
+            inCheck={inCheck}
+            checkmate={checkmate}
             ready={bothReady}
             onMove={handleHumanMove}
           />
@@ -195,7 +198,7 @@
             {:else}
               <span class="muted">You're ready — waiting for opponent…</span>
             {/if}
-            <button onclick={copyInviteLink}>
+            <button onclick={() => copyMatchLink('invite')}>
               {inviteCopied ? '✓ Copied!' : 'Copy Invite Link'}
             </button>
           {:else}
@@ -259,7 +262,7 @@
               <span class="pill">Draw offered — waiting…</span>
             {:else if drawOfferBy && drawOfferBy !== myColor}
               <span>Opponent offers a draw</span>
-              <button class="primary" onclick={handleAcceptDraw}>Accept</button>
+              <button class="primary" onclick={handleAcceptDraw}>Accept Draw</button>
               <button onclick={handleDeclineDraw}>Decline</button>
             {:else if confirmAction === 'offer'}
               <span>Offer a draw?</span>
@@ -279,18 +282,18 @@
               <span class="pill">Takeback offered — waiting…</span>
             {:else if takebackBy && takebackBy !== myColor}
               <span>Opponent offers a takeback</span>
-              <button class="primary" onclick={handleAcceptTakeback}>Accept</button>
+              <button class="primary" onclick={handleAcceptTakeback}>Accept Takeback</button>
               <button onclick={handleDeclineTakeback}>Decline</button>
-            {:else if lastMover === myColor}
+            {:else if lastMover === myColor || (turnColor === myColor && moves.length >= 2)}
               <button onclick={handleOfferTakeback} title="Offer to undo the last move(s)">Takeback</button>
             {/if}
           {/if}
         </div>
       {/if}
       <div class="row-actions">
-        {#if activeMatchId && !isFinishedMatch}
-          <button onclick={copyInviteLink}>
-            {inviteCopied ? '✓ Copied!' : 'Copy Invite Link'}
+        {#if activeMatchId && pendingSummary?.state !== 'WaitingForOpponent'}
+          <button onclick={() => copyMatchLink('spectate')}>
+            {inviteCopied ? '✓ Copied!' : 'Copy Spectate Link'}
           </button>
         {/if}
         {#if isFinishedMatch || myColor === 'none'}

@@ -34,11 +34,12 @@ public sealed class GameHub(
 
         // Snapshots come from the cache built on the game thread — hub threads never
         // read the live board (that was the corruption race).
-        if (registry.TryGet(matchId, out var active) && active?.GetCachedSnapshot() is { } snapshot)
+        if (registry.TryGet(matchId, out var active) && active?.GetCachedSnapshot() is not null)
         {
-            await Clients.Caller.SendAsync("MatchState", snapshot);
             if (playerId is Guid pid)
-                MarkReady(active, pid);
+                MarkReady(active!, pid);
+            if (active!.GetLiveSnapshot() is { } snapshot)
+                await Clients.Caller.SendAsync("MatchState", snapshot);
             return;
         }
 
@@ -62,7 +63,7 @@ public sealed class GameHub(
             ActiveMatch active = await registry.WaitForMatchAsync(matchId, ct);
             if (playerId is Guid pid)
                 MarkReady(active, pid);
-            if (active.GetCachedSnapshot() is { } snapshot)
+            if (active.GetLiveSnapshot() is { } snapshot)
                 await hubContext.Clients.Client(connectionId).SendAsync("MatchState", snapshot, ct);
         }
         catch (OperationCanceledException)
@@ -77,10 +78,17 @@ public sealed class GameHub(
 
     private static void MarkReady(ActiveMatch active, Guid playerId)
     {
+        bool newlyReady = false;
         if (playerId == active.WhitePlayerId)
-            active.WhiteHuman?.MarkReady();
+            newlyReady = active.WhiteHuman?.MarkReady() ?? false;
         else if (playerId == active.BlackPlayerId)
-            active.BlackHuman?.MarkReady();
+            newlyReady = active.BlackHuman?.MarkReady() ?? false;
+
+        if (newlyReady)
+        {
+            lock (active.Session.BoardLock)
+                active.RefreshSnapshot();
+        }
     }
 
     public Task LeaveMatch(Guid matchId) =>

@@ -290,6 +290,23 @@
     const uci = moves[replayPly - 1];
     return uci && uci.length >= 4 ? [uci.slice(0, 2) as Key, uci.slice(2, 4) as Key] : undefined;
   });
+  let displayedTurnColor = $derived<Color>(
+    isReviewing ? (displayedFen.split(' ')[1] === 'b' ? 'black' : 'white') : turnColor
+  );
+  let displayedLastSan = $derived(
+    isReviewing && replayPly !== null && replayPly > 0
+      ? (sans[replayPly - 1] ?? '')
+      : (sans.at(-1) ?? '')
+  );
+  let displayedCheckmate = $derived(
+    isReviewing
+      ? displayedLastSan.endsWith('#') ||
+          (replayPly === replayFens.length - 1 && statusText.includes('Checkmate'))
+      : isFinishedMatch && statusText.includes('Checkmate')
+  );
+  let displayedInCheck = $derived(
+    isReviewing ? displayedCheckmate || displayedLastSan.endsWith('+') : inCheck || displayedCheckmate
+  );
   // Never show the engine eval bar to an active player during a live game.
   let showEvalBar = $derived(
     view === 'match' && activeMatchId !== null && (isFinishedMatch || myColor === 'none')
@@ -428,24 +445,19 @@
     legalDests = snap.legalDests ?? {};
     moves = snap.moves ?? [];
     sans = snap.movesSan ?? [];
-    const nextWhiteSecs = parseClockSecs(snap.whiteRemaining);
-    const nextBlackSecs = parseClockSecs(snap.blackRemaining);
-    const sameTurn =
-      snap.sideToMove === (turnColor === 'white' ? 'White' : 'Black') &&
-      nextWhiteSecs === whiteSecs &&
-      nextBlackSecs === blackSecs;
-    whiteSecs = nextWhiteSecs;
-    blackSecs = nextBlackSecs;
+    whiteSecs = parseClockSecs(snap.whiteRemaining);
+    blackSecs = parseClockSecs(snap.blackRemaining);
     readyWhite = snap.readyWhite ?? true;
     readyBlack = snap.readyBlack ?? true;
     bothReady = readyWhite && readyBlack;
     drawOfferBy = normColor(snap.drawOfferBy);
     takebackBy = normColor(snap.takebackBy);
     haveSnapshot = true;
-    // Tick from the SERVER's snapshot time (all windows agree regardless of receipt
-    // time); only fall back to preserving the old base for legacy snapshots.
-    if (snap.serverNowMs) clockAtMs = snap.serverNowMs;
-    else if (!sameTurn) clockAtMs = Date.now();
+    // The server projects remaining time to its own UtcNow on every snapshot/event, so
+    // anchoring to local Date.now() avoids wall-clock skew between server and client PCs.
+    const now = Date.now();
+    clockAtMs = now;
+    nowMs = now;
     const last = moves.at(-1);
     lastMove = last && last.length >= 4 ? [last.slice(0, 2) as Key, last.slice(2, 4) as Key] : undefined;
     statusText = snap.status === 'InProgress' ? `Live (${snap.category})` : `Finished: ${snap.status}`;
@@ -633,7 +645,7 @@
   let inviteCopied = $state(false);
   let inviteCopiedTimer: ReturnType<typeof setTimeout> | null = null;
 
-  async function copyInviteLink() {
+  async function copyMatchLink(kind: 'invite' | 'spectate' = 'invite') {
     const url = window.location.href;
     let copied = false;
     try {
@@ -656,11 +668,14 @@
     }
     if (copied) {
       inviteCopied = true;
-      noticeMsg = 'Invite link copied!';
+      noticeMsg = kind === 'invite' ? 'Invite link copied!' : 'Spectate link copied!';
       if (inviteCopiedTimer) clearTimeout(inviteCopiedTimer);
       inviteCopiedTimer = setTimeout(() => (inviteCopied = false), 2000);
     } else {
-      window.prompt('Copy this invite link:', url);
+      window.prompt(
+        kind === 'invite' ? 'Copy this invite link:' : 'Copy this spectate link:',
+        url
+      );
     }
   }
 
@@ -694,7 +709,7 @@
           /* keep polling; transient errors surface on the next manual action */
         }
       })();
-    }, 2500);
+    }, 1000);
   }
 
   function enterInviteMatch(summary: MatchSummaryDto) {
@@ -1196,7 +1211,9 @@
       if (soundOn && ev.san) playSanSound(ev.san);
       whiteSecs = parseClockSecs(ev.whiteRemaining);
       blackSecs = parseClockSecs(ev.blackRemaining);
-      clockAtMs = ev.serverNowMs ?? Date.now();
+      const now = Date.now();
+      clockAtMs = now;
+      nowMs = now;
       drawOfferBy = normColor(ev.drawOfferBy); // server lapses offers on any move
       takebackBy = normColor(ev.takebackBy);
     });
@@ -1407,10 +1424,11 @@
     {myColor}
     {displayedFen}
     {displayedLastMove}
-    {turnColor}
+    turnColor={displayedTurnColor}
     {isReviewing}
     {legalDests}
-    {inCheck}
+    inCheck={displayedInCheck}
+    checkmate={displayedCheckmate}
     {bothReady}
     {handleHumanMove}
     bind:confirmAction
@@ -1423,7 +1441,7 @@
     {haveSnapshot}
     {myReadySide}
     {handleReady}
-    {copyInviteLink}
+    {copyMatchLink}
     {inviteCopied}
     {handleClaimInvite}
     {inviteBusy}

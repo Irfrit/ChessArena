@@ -120,4 +120,55 @@ public class ActiveMatchRegistryTests
         Assert.True(snapshot.LegalDests.ContainsKey("g1"));
         Assert.Equal("White", snapshot.SideToMove);
     }
+
+    [Fact]
+    public async Task GetLiveSnapshot_FreezesClockUntilReady_ThenProjectsElapsedTime()
+    {
+        var white = new HumanMoveProvider();
+        var black = new HumanMoveProvider();
+        var session = new GameSession(
+            white,
+            black,
+            new TimeControl(TimeSpan.FromSeconds(60), TimeSpan.Zero)
+        );
+        var active = new ActiveMatch(
+            session.Id,
+            Guid.NewGuid(),
+            Guid.NewGuid(),
+            "White",
+            "Black",
+            session,
+            white,
+            black
+        );
+        active.RefreshSnapshot();
+
+        MatchSnapshot waiting = active.GetLiveSnapshot()!;
+        await Task.Delay(60);
+        MatchSnapshot stillWaiting = active.GetLiveSnapshot()!;
+        Assert.Equal(waiting.WhiteRemaining, stillWaiting.WhiteRemaining);
+
+        var started = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        session.Started += () => started.TrySetResult();
+        using var cts = new CancellationTokenSource();
+        Task run = session.RunAsync(cts.Token);
+        white.MarkReady();
+        black.MarkReady();
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        lock (session.BoardLock)
+            active.RefreshSnapshot();
+        MatchSnapshot snapshot = active.GetCachedSnapshot()!;
+        await Task.Delay(80);
+        MatchSnapshot live = active.GetLiveSnapshot()!;
+
+        Assert.True(live.WhiteRemaining < snapshot.WhiteRemaining);
+        Assert.Equal(snapshot.BlackRemaining, live.BlackRemaining);
+        Assert.True(live.ServerNowMs > snapshot.ServerNowMs);
+
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);
+    }
 }
