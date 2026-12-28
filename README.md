@@ -321,7 +321,7 @@ Uses local SQLite (`chessarena.db`) by default; set `ConnectionStrings__Postgres
 | `GET /api/players` / `POST /api/players` | List or create players and bots |
 | `POST /api/matches` | Queue a direct match (Bearer auth, caller must play or own a bot, engine specs only for bots, `202 Accepted`) |
 | `POST /api/matches/invite` / `POST /api/matches/{id}/join` | Create or atomically join a friendly invite link |
-| `GET /api/matches` / `GET /api/matches/live` / `GET /api/matches/{id}` | Completed match history (category/player/search filters), live cached snapshots, and match summary with replayed `MovesSan`, `Fen`, and `Fens` |
+| `GET /api/matches` / `GET /api/matches/live` / `GET /api/matches/{id}` | Completed match history (category/player/search filters and limit applied in SQL), live cached snapshots, and match summary with replayed `MovesSan`, `Fen`, and `Fens` |
 | `GET /api/eval` | Bounded-depth engine evaluation (`?fen=...&depth=5`) returning White-positive centipawns, forced mate-in-N, and best move SAN (cached by FEN) |
 | `POST /api/matchmaking` / `GET .../{queueId}` / `POST .../{queueId}/cancel` | Ranked Elo-window matchmaking (Bearer auth and ticket ownership) |
 | `GET /api/leaderboard/{category}` | Top players (`?top=15&botsOnly=true`) |
