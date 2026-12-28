@@ -35,7 +35,7 @@ public sealed class BuiltInEnginePlayer : IMoveProvider
 
     private readonly TtEntry[] _tt;
     private readonly ulong _ttMask;
-    private readonly int _maxDepth;
+    private int _maxDepth;
     // Search mutates positions via MakeMove/UnmakeMove; keep those changes off the caller's live board.
     private readonly Board _searchBoard = new();
     private readonly ulong[] _hashStack = new ulong[1024];
@@ -60,6 +60,8 @@ public sealed class BuiltInEnginePlayer : IMoveProvider
         _tt = new TtEntry[ttSize];
         _ttMask = (ulong)(ttSize - 1);
     }
+
+    public void Configure(int maxDepth) => _maxDepth = maxDepth;
 
     // Drops all cached positions and move-ordering hints, e.g. between games on a long-lived instance.
     public void ResetTranspositionTable()
