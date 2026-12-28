@@ -35,7 +35,7 @@ flowchart LR
 | `ChessArena.Api` | Minimal API REST endpoints, `AuthService` (PBKDF2 + HMAC-SHA256, requires `Auth:Secret` outside Development), SignalR `GameHub`, `ActiveMatchRegistry`, `MatchWorker`, `InviteExpiryWorker`, `GlobalExceptionHandler`, Serilog | `Application`, `Infrastructure` |
 | `ChessArena.Tests` | 190 xUnit tests (Domain engine/`Perft`/Zobrist/SAN, `HumanMoveProvider`, `MatchmakingService`, `PastedBotBuilder`, SQLite EF Core, SignalR `GameHub` behaviour, full `WebApplicationFactory` HTTP API specs) | `Domain`, `Application`, `Infrastructure`, `Api` |
 | `ChessArena.Benchmarks` | `BenchmarkDotNet` and multi-threaded load harness (Lazy/`PEXT`/Magic/Fancy Magic, Naive vs. Bitboard MoveGen, `lock+Queue` vs. `Channel`) | `Domain`, `Application` |
-| `frontend/` | Svelte 5, TypeScript, `chessground`, and `@microsoft/signalr` client (16 Vitest tests) | REST + SignalR |
+| `frontend/` | Svelte 5, TypeScript, `chessground`, and `@microsoft/signalr` client, split into view components (`AppHeader`, `PlayTab`, `LeaderboardTab`, `LiveTab`, `HistoryTab`, `BotsTab`, `MatchView`, `BotModal`) with global styling in `app.css` (16 Vitest tests) | REST + SignalR |
 
 `ChessArena.Domain` has zero external dependencies by design, so rules, move generation, SAN, and search compile and run without starting PostgreSQL, HTTP, or Docker.
 

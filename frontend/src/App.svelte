@@ -2,10 +2,16 @@
   import { onMount } from 'svelte';
   import type { HubConnection } from '@microsoft/signalr';
   import type { Color, Key } from 'chessground/types';
-  import ChessBoard from './lib/ChessBoard.svelte';
-  import EvalBar from './lib/EvalBar.svelte';
   import { playMoveSound, playSanSound, speakGameStarted } from './lib/sounds';
   import { formatSecs, parseClockSecs, tickingRemaining } from './lib/clocks';
+  import AppHeader from './lib/AppHeader.svelte';
+  import PlayTab from './lib/PlayTab.svelte';
+  import LeaderboardTab from './lib/LeaderboardTab.svelte';
+  import LiveTab from './lib/LiveTab.svelte';
+  import HistoryTab from './lib/HistoryTab.svelte';
+  import BotsTab from './lib/BotsTab.svelte';
+  import MatchView from './lib/MatchView.svelte';
+  import BotModal from './lib/BotModal.svelte';
   import {
     createBot,
     createGameHub,
@@ -223,7 +229,6 @@
     speakGameStarted();
   }
   let hubStatus = $state<'connecting' | 'connected' | 'error'>('connecting');
-  let movesEl = $state<HTMLDivElement | null>(null);
 
   let myColor = $derived<Color | 'none'>(
     !session
@@ -1295,46 +1300,24 @@
       void getLeaderboard(selectedCategory, botsOnly).then((lb) => (leaderboard = lb));
     }
   });
-
-  // Keep the newest move in view in the history table.
-  $effect(() => {
-    void moves.length;
-    if (movesEl) movesEl.scrollTop = movesEl.scrollHeight;
-  });
 </script>
-
 <svelte:window onkeydown={handleWindowKeydown} />
 
-<header class="topbar">
-  <button class="brand" onclick={() => void goHome()} title="Go to home">
-    <h1>ChessArena</h1>
-    {#if hubStatus !== 'connected'}
-      <span class="badge">{hubStatus === 'connecting' ? 'Reconnecting…' : 'Offline'}</span>
-    {/if}
-  </button>
-  <div class="auth-bar">
-    <button onclick={toggleSound} title="Toggle move sounds">{soundOn ? '🔊' : '🔇'}</button>
-    {#if auth}
-      <span class="user-pill">Signed in as <strong>{auth.name}</strong></span>
-      <button onclick={() => (showBotModal = true)}>Register Bot</button>
-      <button onclick={handleLogout}>Logout</button>
-    {:else if guest}
-      <span class="user-pill">Guest <strong>{guest.name}</strong> (unrated)</span>
-      <button onclick={() => (showBotModal = true)}>Register Bot</button>
-      <button onclick={handleLeaveGuest}>Leave guest</button>
-    {:else}
-      <form onsubmit={handleAuthSubmit} class="auth-form">
-        <input placeholder="Username" bind:value={authName} required />
-        <input type="password" placeholder="Password" bind:value={authPass} required minlength="4" />
-        <button type="submit" class="primary">{authMode === 'login' ? 'Login' : 'Register'}</button>
-        <button type="button" onclick={() => (authMode = authMode === 'login' ? 'register' : 'login')}>
-          {authMode === 'login' ? 'Need account?' : 'Have account?'}
-        </button>
-      </form>
-      <button onclick={() => (showBotModal = true)}>Register Bot</button>
-    {/if}
-  </div>
-</header>
+<AppHeader
+  {hubStatus}
+  {soundOn}
+  {auth}
+  {guest}
+  bind:authMode
+  bind:authName
+  bind:authPass
+  onHome={() => void goHome()}
+  onToggleSound={toggleSound}
+  onShowBotModal={() => (showBotModal = true)}
+  onLogout={handleLogout}
+  onLeaveGuest={handleLeaveGuest}
+  onAuthSubmit={handleAuthSubmit}
+/>
 
 {#if errorMsg}
   <div class="error-banner">{errorMsg}</div>
@@ -1354,1017 +1337,137 @@
 
   <main class="home-layout">
     {#if homeTab === 'play'}
-      {#if myActiveMatch}
-        <section class="panel wide resume-banner">
-          <strong>Game in progress</strong>
-          <span class="muted">
-            {myActiveMatch.whiteName} vs {myActiveMatch.blackName} · {myActiveMatch.category} ·
-            {myActiveMatch.moves.length} plies — your clock is running.
-          </span>
-          <button class="primary" onclick={() => void joinOrSpectate(myActiveMatch!.matchId)}>
-            Resume Game
-          </button>
-        </section>
-      {/if}
-
-      <section class="panel wide mm-card">
-        <h2>Quick Match — Ranked</h2>
-        <p class="muted">
-          Paired by time control and rating — the Elo window widens while you wait. Accounts only;
-          guests play unrated via Invite Link below.
-        </p>
-        <div class="tabs">
-          {#each TIME_PRESETS as preset, idx}
-            <button class:active={presetIndex === idx} onclick={() => (presetIndex = idx)}>
-              {preset.label}
-            </button>
-          {/each}
-        </div>
-        {#if mmSearching}
-          <div class="searching-row">
-            <span class="spinner" aria-hidden="true"></span>
-            <span>Searching for opponent… {mmElapsed}s</span>
-            <button onclick={handleCancelMatchmaking}>Cancel</button>
-          </div>
-        {:else}
-          <button class="primary big-play" onclick={handleFindMatch}>▶ Find Match</button>
-        {/if}
-      </section>
-
-      <section class="panel wide">
-        <h2>Play vs Bot</h2>
-        <p class="muted">
-          You against a bot — rated only if you're logged in (guest games are unrated).
-          Humans meet via Quick Match (ranked) above or an Invite Link below;
-          there's deliberately no "pick any player" launcher.
-        </p>
-        {#if !auth}
-          {#if guest}
-            <div class="info-row">
-              <span class="pill">👤 {guest.name} (guest — unrated games)</span>
-              <button onclick={handleLeaveGuest}>Leave guest</button>
-            </div>
-          {:else}
-            <div class="field">
-              <button onclick={handlePlayAsGuest}>Play as Guest (unrated)</button>
-              <span class="muted">No account needed. You get a temporary guest identity for this browser.</span>
-            </div>
-          {/if}
-        {/if}
-        <div class="field">
-          <label for="bot-opponent">Opponent bot</label>
-          <select id="bot-opponent" bind:value={botOpponentId}>
-            {#each players.filter((p) => p.isbot) as p}
-              <option value={p.id}>{p.name} 🤖</option>
-            {/each}
-          </select>
-        </div>
-
-        <div class="field">
-          <label for="play-as">You play</label>
-          <select id="play-as" bind:value={playAs}>
-            <option value="white">White</option>
-            <option value="black">Black</option>
-          </select>
-          <label class="inline">
-            Bot depth <input type="number" min="1" max="6" bind:value={botDepth} />
-          </label>
-        </div>
-
-        <div class="field">
-          <label for="tc">Time Control</label>
-          <select id="tc" bind:value={presetIndex}>
-            {#each TIME_PRESETS as preset, idx}
-              <option value={idx}>{preset.label}</option>
-            {/each}
-          </select>
-        </div>
-
-        <button class="primary" onclick={handleStartVsBot}>Start Match vs Bot</button>
-        {#if players.filter((p) => p.isbot).length === 0}
-          <p class="muted">
-            No bots yet — the Built-in Engine appears after the API's first start, or register your own in the Bots tab.
-          </p>
-        {/if}
-
-        <hr />
-
-        <h2>Friendly Match (Invite Link)</h2>
-        <p class="muted">
-          Unranked 1v1 in two browsers. You get a link; whoever opens it claims the other colour —
-          as their account, or anonymously as a guest.
-        </p>
-        <div class="field">
-          <label for="friendly-tc">Time Control</label>
-          <select id="friendly-tc" bind:value={friendlyPresetIndex} disabled={inviteBusy}>
-            {#each TIME_PRESETS as preset, idx}
-              <option value={idx}>{preset.label}</option>
-            {/each}
-          </select>
-        </div>
-        <div class="field">
-          <label for="friendly-color">Play as</label>
-          <select id="friendly-color" bind:value={friendlyColor} disabled={inviteBusy}>
-            <option value="white">White</option>
-            <option value="black">Black</option>
-            <option value="random">Random</option>
-          </select>
-        </div>
-        <button class="primary" onclick={handleCreateInvite} disabled={inviteBusy}>
-          {inviteBusy ? 'Creating…' : 'Create Invite Link'}
-        </button>
-      </section>
+      <PlayTab
+        {myActiveMatch}
+        onResume={(id) => void joinOrSpectate(id)}
+        timePresets={TIME_PRESETS}
+        bind:presetIndex
+        {mmSearching}
+        {mmElapsed}
+        onCancelMatchmaking={handleCancelMatchmaking}
+        onFindMatch={handleFindMatch}
+        {auth}
+        {guest}
+        onLeaveGuest={handleLeaveGuest}
+        onPlayAsGuest={handlePlayAsGuest}
+        {players}
+        bind:botOpponentId
+        bind:playAs
+        bind:botDepth
+        onStartVsBot={handleStartVsBot}
+        bind:friendlyPresetIndex
+        bind:friendlyColor
+        {inviteBusy}
+        onCreateInvite={handleCreateInvite}
+      />
     {:else if homeTab === 'leaderboard'}
-      <section class="panel wide">
-        <div class="row-between">
-          <h2>Leaderboard</h2>
-          <button onclick={() => void refreshAll()}>Refresh</button>
-        </div>
-        <div class="tabs">
-          {#each CATEGORIES as cat}
-            <button class:active={selectedCategory === cat} onclick={() => (selectedCategory = cat)}>
-              {cat}
-            </button>
-          {/each}
-        </div>
-        <label class="inline">
-          <input type="checkbox" bind:checked={botsOnly} />
-          Bots only
-        </label>
-
-        <table>
-          <thead>
-            <tr>
-              <th>#</th>
-              <th>Player</th>
-              <th>Elo</th>
-              <th>Win%</th>
-            </tr>
-          </thead>
-          <tbody>
-            {#if leaderboard.length === 0}
-              <tr><td colspan="4" class="muted">No completed {selectedCategory} games yet.</td></tr>
-            {:else}
-              {#each leaderboard as row}
-                <tr>
-                  <td>{row.rank}</td>
-                  <td>{row.name}{row.isBot ? ' 🤖' : ''}</td>
-                  <td><strong>{row.elo}</strong></td>
-                  <td>{Math.round(row.winRate * 100)}%</td>
-                </tr>
-              {/each}
-            {/if}
-          </tbody>
-        </table>
-      </section>
+      <LeaderboardTab
+        categories={CATEGORIES}
+        bind:selectedCategory
+        bind:botsOnly
+        {leaderboard}
+        onRefresh={() => void refreshAll()}
+      />
     {:else if homeTab === 'live'}
-      <section class="panel wide">
-        <div class="row-between">
-          <h2>Live Matches</h2>
-          <button onclick={() => void refreshAll()}>Refresh</button>
-        </div>
-        {#if liveMatches.length === 0}
-          <p class="muted">No active matches right now.</p>
-        {:else}
-          <div class="stack">
-            {#each liveMatches as m}
-              <button class="live-card" onclick={() => void joinOrSpectate(m.matchId)}>
-                <strong>{m.whiteName} vs {m.blackName}</strong>
-                <span class="muted">{m.category} · {m.moves.length} plies</span>
-              </button>
-            {/each}
-          </div>
-        {/if}
-      </section>
+      <LiveTab
+        {liveMatches}
+        onRefresh={() => void refreshAll()}
+        onSpectate={(id) => void joinOrSpectate(id)}
+      />
     {:else if homeTab === 'history'}
-      <section class="panel wide">
-        <div class="row-between">
-          <h2>Match History</h2>
-          <button onclick={() => void loadHistory()} disabled={historyLoading}>
-            {historyLoading ? 'Loading…' : 'Refresh'}
-          </button>
-        </div>
-        <div class="history-filters">
-          <div class="row-actions">
-            <button
-              class:primary={historyScope === 'all'}
-              onclick={() => (historyScope = 'all')}
-            >
-              All Matches
-            </button>
-            {#if session}
-              <button
-                class:primary={historyScope === 'mine'}
-                onclick={() => (historyScope = 'mine')}
-              >
-                My Games ({session.name})
-              </button>
-            {/if}
-          </div>
-          <div class="history-filter-row">
-            <select bind:value={historyCategory} aria-label="Filter by category">
-              <option value="">All categories</option>
-              {#each CATEGORIES as cat}
-                <option value={cat}>{cat}</option>
-              {/each}
-            </select>
-            <input
-              type="search"
-              placeholder="Filter by player name…"
-              bind:value={historySearch}
-            />
-          </div>
-        </div>
-        {#if historyLoading && historyMatches.length === 0}
-          <p class="muted">Loading finished matches…</p>
-        {:else if historyMatches.length === 0}
-          <p class="muted">No completed matches match these filters yet.</p>
-        {:else}
-          <div class="stack">
-            {#each historyMatches as m}
-              <button class="live-card" onclick={() => void joinOrSpectate(m.id)}>
-                <div>
-                  <strong>{m.whiteName} vs {m.blackName}</strong>
-                  <div class="muted">
-                    {m.category} · {m.moveCount} plies · {m.isRanked ? 'Ranked' : 'Unrated'}
-                  </div>
-                </div>
-                <span class="pill">{m.outcome}</span>
-              </button>
-            {/each}
-          </div>
-        {/if}
-      </section>
+      <HistoryTab
+        categories={CATEGORIES}
+        {historyMatches}
+        {historyLoading}
+        bind:historyScope
+        bind:historyCategory
+        bind:historySearch
+        {session}
+        onLoadHistory={() => void loadHistory()}
+        onSpectate={(id) => void joinOrSpectate(id)}
+      />
     {:else}
-      <section class="panel wide">
-        <div class="row-between">
-          <h2>Bots</h2>
-          <button class="primary" onclick={() => (showBotModal = true)}>Register Bot</button>
-        </div>
-        {#if players.filter((p) => p.isbot).length === 0}
-          <p class="muted">No bots registered yet.</p>
-        {:else}
-          <div class="stack">
-            {#each players.filter((p) => p.isbot) as p}
-              <div class="bot-row">
-                <div>
-                  <strong>{p.name} 🤖</strong>
-                  {#if p.description}<div class="muted">{p.description}</div>{/if}
-                </div>
-                <span class="muted">
-                  {p.dockerImageTag ? `Docker: ${p.dockerImageTag}` : 'Built-in C# engine'}
-                </span>
-              </div>
-            {/each}
-          </div>
-        {/if}
-      </section>
+      <BotsTab {players} onShowBotModal={() => (showBotModal = true)} />
     {/if}
   </main>
 {:else}
-  <!-- Match view: only this match — board on the left, info + move table on the right. -->
-  <main class="match-layout">
-    <section class="board-col">
-      <div class="clock-bar">
-        <span>{boardOrientation === 'white' ? activeBlackName : activeWhiteName}{#if (boardOrientation === 'white' ? -materialDiff : materialDiff) > 0}<span class="material">+{boardOrientation === 'white' ? -materialDiff : materialDiff}</span>{/if}</span>
-        <span class="clock" class:active-turn={topIsTurn} class:low-time={topLow}>{boardOrientation === 'white' ? blackClockDisplay : whiteClockDisplay}</span>
-      </div>
-
-      <div class="board-stage">
-        {#if showEvalBar}
-          <EvalBar {evalData} loading={evalLoading} orientation={boardOrientation} />
-        {/if}
-        {#key `${activeMatchId}-${myColor}`}
-          <ChessBoard
-            fen={displayedFen}
-            lastMove={displayedLastMove}
-            orientation={boardOrientation}
-            {turnColor}
-            myColor={isReviewing ? 'none' : myColor}
-            legalDests={isReviewing ? {} : legalDests}
-            inCheck={isReviewing ? false : inCheck}
-            ready={bothReady}
-            onMove={handleHumanMove}
-          />
-        {/key}
-      </div>
-
-      <div class="clock-bar">
-        <span>{boardOrientation === 'white' ? activeWhiteName : activeBlackName}{#if (boardOrientation === 'white' ? materialDiff : -materialDiff) > 0}<span class="material">+{boardOrientation === 'white' ? materialDiff : -materialDiff}</span>{/if}</span>
-        <span class="clock" class:active-turn={bottomIsTurn} class:low-time={bottomLow}>{boardOrientation === 'white' ? whiteClockDisplay : blackClockDisplay}</span>
-      </div>
-    </section>
-
-    <aside class="panel match-panel">
-      <h2>Match</h2>
-      {#if pendingSummary?.state === 'WaitingForOpponent'}
-        <div class="invite-box">
-          {#if session?.id === pendingSummary.creatorPlayerId}
-            <strong>Waiting for your opponent…</strong>
-            <span class="muted">Share the invite link — the game starts when they claim the open seat.</span>
-            <input
-              readonly
-              value={window.location.href}
-              onfocus={(e) => e.currentTarget.select()}
-              aria-label="Invite link"
-            />
-            {#if !myReadyClicked}
-              <button class="primary" onclick={handleReady}>I'm Ready</button>
-            {:else}
-              <span class="muted">You're ready — waiting for opponent…</span>
-            {/if}
-            <button onclick={copyInviteLink}>
-              {inviteCopied ? '✓ Copied!' : 'Copy Invite Link'}
-            </button>
-          {:else}
-            <strong>You've been invited to a friendly game</strong>
-            <span class="muted">
-              {pendingSummary.whiteName} vs {pendingSummary.blackName} · claim the open seat to play
-              (unrated{#if !auth}, anonymously as a guest{/if}).
-            </span>
-            <button class="primary" onclick={handleClaimInvite} disabled={inviteBusy}>
-              {inviteBusy ? 'Joining…' : 'Join Match'}
-            </button>
-          {/if}
-        </div>
-      {/if}
-      {#if haveSnapshot && myColor !== 'none' && !myReadySide && !myReadyClicked}
-        <button class="primary" onclick={handleReady}>I'm Ready</button>
-      {:else if haveSnapshot && myColor !== 'none' && myReadyClicked && !myReadySide}
-        <div class="info-row muted">You're ready — waiting for opponent…</div>
-      {/if}
-      <div class="info-row">
-        <span class="pill">
-          {statusText}
-          {#if myColor !== 'none'} · You are <strong>{myColor}</strong>{:else if activeMatchId} · Spectating{/if}
-        </span>
-      </div>
-      <div class="info-row muted">
-        {tcLabel} · {moves.length} plies · {turnColor} to move
-        {#if inCheck}<span class="check-badge">Check!</span>{/if}
-      </div>
-      {#if statusText.startsWith('Live') && !bothReady}
-        <div class="info-row muted">Waiting for opponent to connect… clocks start when both players are in.</div>
-      {/if}
-      <div class="info-row">
-        <span>⚪ {activeWhiteName}{#if materialDiff > 0}<span class="material">+{materialDiff}</span>{/if} — <span
-          class="clock-inline"
-          class:active-turn={isLiveMatch && turnColor === 'white'}
-          class:low-time={isLiveMatch && turnColor === 'white' && whiteDisplaySecs < 10}
-        >{whiteClockDisplay}</span>
-        <span class="elo">Elo {eloById[activeWhiteId ?? ''] ?? '—'}</span>{#if eloDelta(activeWhiteId) !== null}<span class="elo-delta" class:pos={(eloDelta(activeWhiteId) ?? 0) > 0} class:neg={(eloDelta(activeWhiteId) ?? 0) < 0}>{(eloDelta(activeWhiteId) ?? 0) > 0 ? '+' : ''}{eloDelta(activeWhiteId)}</span>{/if}</span>
-      </div>
-      <div class="info-row">
-        <span>⚫ {activeBlackName}{#if materialDiff < 0}<span class="material">+{-materialDiff}</span>{/if} — <span
-          class="clock-inline"
-          class:active-turn={isLiveMatch && turnColor === 'black'}
-          class:low-time={isLiveMatch && turnColor === 'black' && blackDisplaySecs < 10}
-        >{blackClockDisplay}</span>
-        <span class="elo">Elo {eloById[activeBlackId ?? ''] ?? '—'}</span>{#if eloDelta(activeBlackId) !== null}<span class="elo-delta" class:pos={(eloDelta(activeBlackId) ?? 0) > 0} class:neg={(eloDelta(activeBlackId) ?? 0) < 0}>{(eloDelta(activeBlackId) ?? 0) > 0 ? '+' : ''}{eloDelta(activeBlackId)}</span>{/if}</span>
-      </div>
-      {#if myColor !== 'none' && activeMatchId && statusText.startsWith('Live')}
-        <div class="row-actions">
-          {#if confirmAction === 'resign'}
-            <span>Resign this game?</span>
-            <button class="danger" onclick={handleResign}>Yes, resign</button>
-            <button onclick={() => (confirmAction = null)}>Cancel</button>
-          {:else}
-            <button onclick={() => (confirmAction = 'resign')}>Resign</button>
-          {/if}
-
-          {#if !opponentIsBot}
-            {#if drawOfferBy === myColor}
-              <span class="pill">Draw offered — waiting…</span>
-            {:else if drawOfferBy && drawOfferBy !== myColor}
-              <span>Opponent offers a draw</span>
-              <button class="primary" onclick={handleAcceptDraw}>Accept</button>
-              <button onclick={handleDeclineDraw}>Decline</button>
-            {:else if confirmAction === 'offer'}
-              <span>Offer a draw?</span>
-              <button class="primary" onclick={handleOfferDraw}>Send offer</button>
-              <button onclick={() => (confirmAction = null)}>Cancel</button>
-            {:else}
-              <button
-                onclick={() => (confirmAction = 'offer')}
-                disabled={turnColor !== myColor}
-                title={turnColor !== myColor ? 'Draw offers are made on your turn' : 'Offer a draw'}
-              >
-                Offer Draw
-              </button>
-            {/if}
-
-            {#if takebackBy === myColor}
-              <span class="pill">Takeback offered — waiting…</span>
-            {:else if takebackBy && takebackBy !== myColor}
-              <span>Opponent offers a takeback</span>
-              <button class="primary" onclick={handleAcceptTakeback}>Accept</button>
-              <button onclick={handleDeclineTakeback}>Decline</button>
-            {:else if lastMover === myColor}
-              <button onclick={handleOfferTakeback} title="Offer to undo the last move(s)">Takeback</button>
-            {/if}
-          {/if}
-        </div>
-      {/if}
-      <div class="row-actions">
-        {#if activeMatchId && !isFinishedMatch}
-          <button onclick={copyInviteLink}>
-            {inviteCopied ? '✓ Copied!' : 'Copy Invite Link'}
-          </button>
-        {/if}
-        {#if isFinishedMatch || myColor === 'none'}
-          <button onclick={() => (boardFlipped = !boardFlipped)}>Flip Board</button>
-        {/if}
-        <button onclick={() => void goHome()}>← Home</button>
-      </div>
-
-      {#if showEvalBar && evalData}
-        <div class="info-row muted">
-          Engine (d{evalData.depth}):
-          <strong>
-            {evalData.mateIn !== null
-              ? evalData.mateIn === 0
-                ? 'Checkmate'
-                : `${evalData.mateIn > 0 ? 'White' : 'Black'} M${Math.abs(evalData.mateIn)}`
-              : `${evalData.scoreCp >= 0 ? '+' : ''}${(evalData.scoreCp / 100).toFixed(2)}`}
-          </strong>
-          {#if evalData.bestMoveSan} · Best: <code>{evalData.bestMoveSan}</code>{/if}
-        </div>
-      {/if}
-
-      <hr />
-
-      <div class="row-between">
-        <h3>Moves</h3>
-        {#if isReviewing}
-          <div class="replay-controls">
-            <button onclick={() => stepReplay(0)} disabled={(replayPly ?? 0) <= 0} title="Start (Home)">|&lt;</button>
-            <button onclick={() => stepReplay((replayPly ?? replayFens.length - 1) - 1)} disabled={(replayPly ?? 0) <= 0} title="Previous (←)">&lt;</button>
-            <span class="muted">{replayPly ?? moves.length}/{moves.length}</span>
-            <button onclick={() => stepReplay((replayPly ?? 0) + 1)} disabled={(replayPly ?? replayFens.length - 1) >= replayFens.length - 1} title="Next (→)">&gt;</button>
-            <button onclick={() => stepReplay(replayFens.length - 1)} disabled={(replayPly ?? replayFens.length - 1) >= replayFens.length - 1} title="End (End)">&gt;|</button>
-          </div>
-        {/if}
-      </div>
-      <div class="moves-table-wrap" bind:this={movesEl}>
-        {#if moveRows.length === 0}
-          <p class="muted">No moves yet.</p>
-        {:else}
-          <table class="moves-table">
-            <thead>
-              <tr>
-                <th>#</th>
-                <th>White</th>
-                <th>Black</th>
-              </tr>
-            </thead>
-            <tbody>
-              {#each moveRows as [whiteMove, blackMove], i}
-                <tr class:last={!isReviewing && i === moveRows.length - 1}>
-                  <td class="muted">{i + 1}.</td>
-                  <td>
-                    {#if isReviewing}
-                      <button
-                        class="move-btn"
-                        class:active={replayPly === i * 2 + 1}
-                        onclick={() => stepReplay(i * 2 + 1)}
-                      >
-                        {whiteMove}
-                      </button>
-                    {:else}
-                      {whiteMove}
-                    {/if}
-                  </td>
-                  <td>
-                    {#if isReviewing && blackMove}
-                      <button
-                        class="move-btn"
-                        class:active={replayPly === i * 2 + 2}
-                        onclick={() => stepReplay(i * 2 + 2)}
-                      >
-                        {blackMove}
-                      </button>
-                    {:else}
-                      {blackMove}
-                    {/if}
-                  </td>
-                </tr>
-              {/each}
-            </tbody>
-          </table>
-        {/if}
-      </div>
-    </aside>
-  </main>
+  <MatchView
+    {boardOrientation}
+    {activeBlackName}
+    {activeWhiteName}
+    {materialDiff}
+    {topIsTurn}
+    {topLow}
+    {blackClockDisplay}
+    {whiteClockDisplay}
+    {showEvalBar}
+    {evalData}
+    {evalLoading}
+    {activeMatchId}
+    {myColor}
+    {displayedFen}
+    {displayedLastMove}
+    {turnColor}
+    {isReviewing}
+    {legalDests}
+    {inCheck}
+    {bothReady}
+    {handleHumanMove}
+    bind:confirmAction
+    {bottomIsTurn}
+    {bottomLow}
+    {pendingSummary}
+    {session}
+    {auth}
+    {myReadyClicked}
+    {haveSnapshot}
+    {myReadySide}
+    {handleReady}
+    {copyInviteLink}
+    {inviteCopied}
+    {handleClaimInvite}
+    {inviteBusy}
+    {statusText}
+    {tcLabel}
+    {moves}
+    {moveRows}
+    {opponentIsBot}
+    {handleResign}
+    {drawOfferBy}
+    {handleAcceptDraw}
+    {handleDeclineDraw}
+    {handleOfferDraw}
+    {takebackBy}
+    {handleAcceptTakeback}
+    {handleDeclineTakeback}
+    {lastMover}
+    {handleOfferTakeback}
+    {isFinishedMatch}
+    bind:boardFlipped
+    {goHome}
+    {eloById}
+    {eloDelta}
+    {activeWhiteId}
+    {activeBlackId}
+    {whiteDisplaySecs}
+    {blackDisplaySecs}
+    {isLiveMatch}
+    {replayPly}
+    {replayFens}
+    {stepReplay}
+  />
 {/if}
 
 {#if showBotModal}
-  <div
-    class="modal-backdrop"
-    role="presentation"
-    onclick={(e) => {
-      if (e.target === e.currentTarget && !botBusy) showBotModal = false;
-    }}
-    onkeydown={(e) => {
-      if (e.key === 'Escape' && !botBusy) showBotModal = false;
-    }}
-  >
-    <form class="modal panel" onsubmit={handleCreateBot}>
-      <div class="row-between">
-        <h2>Register Your Bot</h2>
-        <button type="button" disabled={botBusy} onclick={() => (showBotModal = false)}>✕</button>
-      </div>
-
-      <label class="inline">
-        <input type="radio" bind:group={botMode} value="builtin" disabled={botBusy} />
-        Built-in C# engine
-      </label>
-      <label class="inline">
-        <input type="radio" bind:group={botMode} value="docker" disabled={botBusy} />
-        Existing Docker image tag
-      </label>
-      <label class="inline">
-        <input type="radio" bind:group={botMode} value="paste" disabled={botBusy} />
-        Paste UCI source code — built into a Docker image for you
-      </label>
-
-      <input placeholder="Bot name (e.g. StockBot)" bind:value={botName} required disabled={botBusy} />
-      <input
-        placeholder="Description (shown in the Bots tab)"
-        bind:value={botDescription}
-        disabled={botBusy}
-      />
-
-      {#if botMode === 'docker'}
-        <input
-          placeholder="Docker image tag (e.g. my-bot:latest)"
-          bind:value={botDockerTag}
-          required
-          disabled={botBusy}
-        />
-      {:else if botMode === 'paste'}
-        <label for="bot-lang">Language</label>
-        <select id="bot-lang" bind:value={botLanguage} disabled={botBusy}>
-          <option value="python">Python (single .py file)</option>
-          <option value="cpp">C++ (single .cpp file)</option>
-          <option value="csharp">C# (single Program.cs)</option>
-          <option value="javascript">JavaScript (single .js file)</option>
-          <option value="go">Go (single .go file)</option>
-        </select>
-        <textarea
-          class="code-input"
-          placeholder="Paste your single-file UCI engine source here (must speak UCI: uci/isready/position/go)…"
-          bind:value={botSource}
-          rows="12"
-          spellcheck="false"
-          disabled={botBusy}
-        ></textarea>
-        <p class="muted">
-          We build it into a locked-down Docker image (no network at runtime) and register it as a
-          public bot. The build can take a minute on first use while the base image downloads.
-        </p>
-      {/if}
-
-      <button type="submit" class="primary" disabled={botBusy}>
-        {botBusy ? 'Building Docker image… (first build may pull a base image)' : 'Add Public Bot'}
-      </button>
-    </form>
-  </div>
+  <BotModal
+    {botBusy}
+    bind:botMode
+    bind:botName
+    bind:botDescription
+    bind:botDockerTag
+    bind:botSource
+    bind:botLanguage
+    onClose={() => (showBotModal = false)}
+    onSubmit={handleCreateBot}
+  />
 {/if}
-
-<style>
-  .topbar {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: space-between;
-    align-items: center;
-    gap: 12px;
-    padding: 12px 24px;
-    background: var(--panel);
-    border-bottom: 1px solid var(--border);
-  }
-  .brand, .auth-bar, .auth-form {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    flex-wrap: wrap;
-  }
-  .brand {
-    background: none;
-    border: none;
-    padding: 0;
-    cursor: pointer;
-    color: var(--text);
-  }
-  .brand:hover h1 {
-    text-decoration: underline;
-  }
-  .topbar h1 {
-    font-size: 1.25rem;
-    margin: 0;
-  }
-  .badge {
-    font-size: 0.78rem;
-    padding: 4px 10px;
-    border-radius: 999px;
-    background: #5c2b29;
-  }
-  .user-pill {
-    font-size: 0.88rem;
-    color: var(--muted);
-  }
-  .error-banner {
-    background: #6b2020;
-    padding: 10px 24px;
-    font-size: 0.9rem;
-  }
-  .notice-banner {
-    background: #2e4a1f;
-    padding: 10px 24px;
-    font-size: 0.9rem;
-  }
-  .home-tabs {
-    display: flex;
-    gap: 6px;
-    justify-content: center;
-    padding: 14px 20px 0;
-    max-width: 100%;
-    overflow-x: auto;
-  }
-  .home-tabs button {
-    flex: 0 0 auto;
-    white-space: nowrap;
-  }
-  @media (max-width: 560px) {
-    .topbar {
-      padding: 10px 12px;
-    }
-    .home-layout,
-    .match-layout {
-      padding: 12px;
-    }
-    .panel {
-      padding: 12px;
-    }
-    .home-tabs {
-      justify-content: flex-start;
-      padding: 12px 12px 0;
-    }
-  }
-  .home-tabs button.active {
-    background: var(--accent);
-    border-color: var(--accent);
-    font-weight: 600;
-  }
-  .home-layout {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 20px;
-    padding: 20px;
-  }
-  .mm-card {
-    text-align: center;
-    align-items: stretch;
-  }
-  .resume-banner {
-    border-color: var(--accent);
-    align-items: flex-start;
-  }
-  .big-play {
-    font-size: 1.15rem;
-    padding: 14px 20px;
-  }
-  .searching-row {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 12px;
-    padding: 10px 0;
-  }
-  .spinner {
-    width: 18px;
-    height: 18px;
-    border-radius: 50%;
-    border: 3px solid var(--border);
-    border-top-color: var(--accent);
-    animation: mm-spin 0.8s linear infinite;
-  }
-  @keyframes mm-spin {
-    to {
-      transform: rotate(360deg);
-    }
-  }
-  .panel.wide {
-    width: 100%;
-    max-width: 640px;
-  }
-  .match-layout {
-    display: grid;
-    grid-template-columns: minmax(300px, 520px) 320px;
-    gap: 20px;
-    justify-content: center;
-    align-items: start;
-    padding: 20px;
-  }
-  @media (max-width: 900px) {
-    .match-layout {
-      grid-template-columns: 1fr;
-      max-width: 560px;
-      margin: 0 auto;
-    }
-  }
-  .panel {
-    background: var(--panel);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 16px;
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    height: fit-content;
-  }
-  .match-panel {
-    max-height: calc(100vh - 140px);
-  }
-  .row-between {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-  }
-  .row-actions {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
-  }
-  .info-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    font-size: 0.9rem;
-  }
-  .live-card {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 2px;
-    text-align: left;
-  }
-  .bot-row {
-    display: flex;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 6px 0;
-    border-bottom: 1px solid var(--border);
-  }
-  .board-col {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    align-items: center;
-  }
-  .clock-bar {
-    width: 100%;
-    max-width: 520px;
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    background: var(--panel);
-    padding: 8px 14px;
-    border-radius: 6px;
-    border: 1px solid var(--border);
-  }
-  .clock {
-    font-family: ui-monospace, monospace;
-    font-size: 1.1rem;
-    font-weight: 700;
-  }
-  /* Side-to-move clock digits only: green outline; red pulsing outline + digits when low (<10s) on their turn. */
-  .clock,
-  .clock-inline {
-    border-radius: 6px;
-    padding: 2px 8px;
-  }
-  .clock.active-turn,
-  .clock-inline.active-turn {
-    outline: 2px solid var(--accent);
-    outline-offset: -1px;
-  }
-  .clock.low-time,
-  .clock-inline.low-time {
-    outline-color: #dc2626;
-    color: #f87171;
-    font-weight: 700;
-    animation: clock-pulse 0.8s ease-in-out infinite;
-  }
-  .clock-inline {
-    font-family: ui-monospace, monospace;
-    font-weight: 700;
-  }
-  .material {
-    color: var(--muted);
-    font-size: 0.85rem;
-    margin-left: 6px;
-  }
-  .elo {
-    color: var(--muted);
-    font-size: 0.82rem;
-    margin-left: 6px;
-  }
-  .elo-delta {
-    font-size: 0.82rem;
-    font-weight: 700;
-    margin-left: 4px;
-  }
-  .elo-delta.pos {
-    color: #4ade80;
-  }
-  .elo-delta.neg {
-    color: #f87171;
-  }
-  @keyframes clock-pulse {
-    0%,
-    100% {
-      opacity: 1;
-    }
-    50% {
-      opacity: 0.55;
-    }
-  }
-  .pill {
-    background: var(--panel-alt);
-    padding: 4px 10px;
-    border-radius: 6px;
-    font-size: 0.85rem;
-  }
-  .check-badge {
-    color: #fca5a5;
-    font-weight: 700;
-  }
-  .invite-box {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    background: var(--panel-alt);
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    padding: 12px;
-  }
-  .moves-table-wrap {
-    overflow-y: auto;
-    min-height: 120px;
-  }
-  .moves-table td:nth-child(2),
-  .moves-table td:nth-child(3) {
-    font-family: ui-monospace, monospace;
-    font-size: 0.88rem;
-  }
-  .moves-table tr.last td {
-    background: var(--panel-alt);
-    font-weight: 700;
-  }
-  .field, .stack {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-  .inline {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    font-size: 0.85rem;
-    color: var(--muted);
-  }
-  input, select, button, textarea {
-    background: var(--panel-alt);
-    color: var(--text);
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    padding: 7px 10px;
-    font-size: 0.88rem;
-  }
-  button {
-    cursor: pointer;
-  }
-  button.primary {
-    background: var(--accent);
-    border-color: var(--accent);
-    font-weight: 600;
-  }
-  button.danger {
-    background: #b91c1c;
-    border-color: #b91c1c;
-    color: #fff;
-    font-weight: 600;
-  }
-  button.danger:hover {
-    background: #dc2626;
-  }
-  button:disabled {
-    opacity: 0.45;
-    cursor: not-allowed;
-  }
-  button.primary:hover {
-    background: var(--accent-hover);
-  }
-  hr {
-    border: none;
-    border-top: 1px solid var(--border);
-    margin: 6px 0;
-  }
-  .tabs {
-    display: grid;
-    grid-template-columns: repeat(4, 1fr);
-    gap: 4px;
-  }
-  .tabs button {
-    padding: 6px 4px;
-    font-size: 0.78rem;
-  }
-  .tabs button.active {
-    background: var(--accent);
-    border-color: var(--accent);
-  }
-  table {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: 0.88rem;
-  }
-  th, td {
-    text-align: left;
-    padding: 6px 4px;
-    border-bottom: 1px solid var(--border);
-  }
-  .muted {
-    color: var(--muted);
-    font-size: 0.85rem;
-  }
-  .modal-backdrop {
-    position: fixed;
-    inset: 0;
-    background: rgba(0, 0, 0, 0.6);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    z-index: 50;
-    padding: 16px;
-  }
-  .modal {
-    width: 100%;
-    max-width: 520px;
-    max-height: 90vh;
-    overflow-y: auto;
-  }
-  .code-input {
-    font-family: ui-monospace, monospace;
-    resize: vertical;
-  }
-  .board-stage {
-    display: flex;
-    align-items: stretch;
-    gap: 10px;
-    width: 100%;
-  }
-  .board-stage > :global(.board-wrap) {
-    flex: 1 1 0%;
-    min-width: 0;
-  }
-  .history-filters {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-  }
-  .history-filter-row {
-    display: flex;
-    gap: 8px;
-    flex-wrap: wrap;
-  }
-  .history-filter-row input {
-    flex: 1 1 180px;
-  }
-  .replay-controls {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-  }
-  .replay-controls button {
-    padding: 3px 8px;
-    font-size: 0.8rem;
-  }
-  .move-btn {
-    background: none;
-    border: 1px solid transparent;
-    padding: 2px 6px;
-    border-radius: 4px;
-    font: inherit;
-    color: inherit;
-  }
-  .move-btn:hover {
-    background: rgba(255, 255, 255, 0.08);
-  }
-  .move-btn.active {
-    background: var(--accent);
-    color: #fff;
-    font-weight: 600;
-  }
-</style>
