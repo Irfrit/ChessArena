@@ -52,6 +52,24 @@ public class UciProtocolTests
     }
 
     [Fact]
+    public async Task UciDockerBotPlayer_DrainsLargeStderrStream()
+    {
+        var psi = new System.Diagnostics.ProcessStartInfo("bash")
+        {
+            RedirectStandardError = true,
+            RedirectStandardOutput = true,
+            UseShellExecute = false,
+        };
+        psi.ArgumentList.Add("-c");
+        psi.ArgumentList.Add("head -c 200000 /dev/zero | tr '\\0' 'x' >&2");
+        using var process = System.Diagnostics.Process.Start(psi)!;
+
+        await UciDockerBotPlayer.DrainAsync(process.StandardError).WaitAsync(TimeSpan.FromSeconds(5));
+        await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(0, process.ExitCode);
+    }
+
+    [Fact]
     public async Task DockerUciBotFactory_CreatesDisposablePlayer()
     {
         var factory = new DockerUciBotFactory();

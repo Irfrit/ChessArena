@@ -1,5 +1,6 @@
 namespace ChessArena.Infrastructure;
 
+using System.ComponentModel;
 using System.Diagnostics;
 using ChessArena.Application;
 using ChessArena.Domain;
@@ -15,6 +16,7 @@ public sealed class UciDockerBotPlayer(string dockerImageTag) : IMoveProvider, I
 {
     private Process? _process;
     private bool _initialized;
+    private Task? _stderrDrain;
 
     private async Task EnsureStartedAsync(CancellationToken ct)
     {
@@ -52,6 +54,8 @@ public sealed class UciDockerBotPlayer(string dockerImageTag) : IMoveProvider, I
         _process =
             Process.Start(psi)
             ?? throw new InvalidOperationException("Failed to start Docker container.");
+        // Keep draining stderr so a chatty bot cannot fill the pipe buffer and block on writes.
+        _stderrDrain = DrainAsync(_process.StandardError);
 
         await _process.StandardInput.WriteLineAsync("uci".AsMemory(), ct);
         await _process.StandardInput.FlushAsync(ct);
@@ -103,13 +107,35 @@ public sealed class UciDockerBotPlayer(string dockerImageTag) : IMoveProvider, I
         return default;
     }
 
-    public ValueTask DisposeAsync()
+    internal static async Task DrainAsync(StreamReader reader)
     {
-        if (_process is not null && !_process.HasExited)
+        try
         {
-            _process.Kill();
-            _process.Dispose();
+            while (await reader.ReadLineAsync() is not null) { }
         }
-        return ValueTask.CompletedTask;
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException)
+        {
+            // Process closed its stderr while shutting down.
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_process is not null)
+        {
+            try
+            {
+                if (!_process.HasExited)
+                    _process.Kill(entireProcessTree: true);
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or Win32Exception)
+            {
+                // Already exited.
+            }
+            _process.Dispose();
+            _process = null;
+        }
+        if (_stderrDrain is not null)
+            await _stderrDrain;
     }
 }
