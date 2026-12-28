@@ -312,6 +312,23 @@ public class ApiEndpointTests : IClassFixture<ChessArenaApiFactory>
     }
 
     [Fact]
+    public async Task EvalEndpoint_ConcurrentRequestsReusePooledEngines()
+    {
+        string fen = Uri.EscapeDataString("7k/8/5KQ1/8/8/8/8/8 w - - 0 1");
+        var tasks = Enumerable
+            .Range(3, 4)
+            .Select(depth => _client.GetFromJsonAsync<JsonElement>($"/api/eval?fen={fen}&depth={depth}"))
+            .ToArray();
+        var results = await Task.WhenAll(tasks);
+
+        Assert.All(results, r =>
+        {
+            Assert.Equal(1, r.GetProperty("mateIn").GetInt32());
+            Assert.True(r.GetProperty("scoreCp").GetInt32() > 40_000);
+        });
+    }
+
+    [Fact]
     public async Task EvalEndpoint_InvalidOrMissingFen_Returns400()
     {
         var missing = await _client.GetAsync("/api/eval");
