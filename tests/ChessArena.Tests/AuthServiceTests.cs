@@ -5,17 +5,32 @@ using System.Text;
 using ChessArena.Api;
 using ChessArena.Infrastructure;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.FileProviders;
+using Microsoft.Extensions.Hosting;
 
 public class AuthServiceTests
 {
     private const string Secret = "unit-test-secret-at-least-32-bytes-long!";
 
+    private sealed class TestHostEnvironment : IHostEnvironment
+    {
+        public string EnvironmentName { get; set; } = "Testing";
+        public string ApplicationName { get; set; } = "ChessArena.Tests";
+        public string ContentRootPath { get; set; } = AppContext.BaseDirectory;
+        public IFileProvider ContentRootFileProvider { get; set; } = new NullFileProvider();
+    }
+
     private static AuthService CreateAuth()
     {
-        var config = new ConfigurationBuilder()
+        IConfiguration config = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?> { ["Auth:Secret"] = Secret })
             .Build();
-        return new AuthService(config);
+        var services = new ServiceCollection();
+        services.AddSingleton(config);
+        services.AddSingleton<IHostEnvironment>(new TestHostEnvironment());
+        services.AddSingleton<AuthService>();
+        return services.BuildServiceProvider().GetRequiredService<AuthService>();
     }
 
     [Fact]
