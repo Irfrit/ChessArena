@@ -140,13 +140,5 @@ public class ApplicationServicesTests
         );
         Assert.Single(botsOnly);
         Assert.Equal("StockBot", botsOnly[0].Name);
-
-        var summaries = LeaderboardService.GetCategorySummaries(ratings);
-        Assert.Equal(2, summaries.Count);
-        Assert.Equal(TimeControlCategory.Blitz, summaries[0].Category);
-        Assert.Equal(2, summaries[0].ActivePlayers);
-        Assert.Equal(1800.0, summaries[0].AverageElo);
-        Assert.Equal(TimeControlCategory.Rapid, summaries[1].Category);
-        Assert.Equal(2100, summaries[1].TopElo);
     }
 }

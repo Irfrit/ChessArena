@@ -29,14 +29,15 @@ public class MatchmakingServiceTests
         var alice = Guid.NewGuid();
         var bob = Guid.NewGuid();
 
-        Assert.Null(service.Enqueue(Entry(alice))); // nobody waiting -> alice queues
-        Assert.Equal(1, service.WaitingCount);
+        var first = Entry(alice);
+        Assert.Null(service.Enqueue(first)); // nobody waiting -> alice queues
+        Assert.True(service.IsWaiting(first.QueueId));
 
         var pairing = service.Enqueue(Entry(bob));
         Assert.NotNull(pairing);
         Assert.Equal(alice, pairing!.Waiting.PlayerId);
         Assert.Equal(bob, pairing.NewArrival.PlayerId);
-        Assert.Equal(0, service.WaitingCount);
+        Assert.False(service.IsWaiting(first.QueueId));
     }
 
     [Fact]
@@ -44,9 +45,12 @@ public class MatchmakingServiceTests
     {
         var service = new MatchmakingService();
 
-        Assert.Null(service.Enqueue(Entry(Guid.NewGuid(), initial: 180, increment: 2)));
-        Assert.Null(service.Enqueue(Entry(Guid.NewGuid(), initial: 600, increment: 0)));
-        Assert.Equal(2, service.WaitingCount);
+        var blitz = Entry(Guid.NewGuid(), initial: 180, increment: 2);
+        var rapid = Entry(Guid.NewGuid(), initial: 600, increment: 0);
+        Assert.Null(service.Enqueue(blitz));
+        Assert.Null(service.Enqueue(rapid));
+        Assert.True(service.IsWaiting(blitz.QueueId));
+        Assert.True(service.IsWaiting(rapid.QueueId));
     }
 
     [Fact]
@@ -72,10 +76,11 @@ public class MatchmakingServiceTests
         var alice = Guid.NewGuid();
 
         var first = Entry(alice);
+        var second = Entry(alice);
         service.Enqueue(first);
-        Assert.Null(service.Enqueue(Entry(alice))); // must not pair with herself
-        Assert.Equal(1, service.WaitingCount);
+        Assert.Null(service.Enqueue(second)); // must not pair with herself
         Assert.False(service.IsWaiting(first.QueueId)); // old ticket was replaced
+        Assert.True(service.IsWaiting(second.QueueId));
     }
 
     [Fact]
@@ -109,7 +114,6 @@ public class MatchmakingServiceTests
         service.Cancel(entry.QueueId);
 
         Assert.False(service.IsWaiting(entry.QueueId));
-        Assert.Equal(0, service.WaitingCount);
     }
 
     [Fact]
@@ -118,9 +122,10 @@ public class MatchmakingServiceTests
         var service = new MatchmakingService();
         var stale = Entry(Guid.NewGuid(), at: DateTimeOffset.UtcNow.AddMinutes(-11));
         service.Enqueue(stale);
-        Assert.Equal(0, service.WaitingCount); // pruned on the next operation
+        Assert.False(service.IsWaiting(stale.QueueId)); // pruned on the next operation
 
-        Assert.Null(service.Enqueue(Entry(Guid.NewGuid())));
-        Assert.Equal(1, service.WaitingCount);
+        var fresh = Entry(Guid.NewGuid());
+        Assert.Null(service.Enqueue(fresh));
+        Assert.True(service.IsWaiting(fresh.QueueId));
     }
 }

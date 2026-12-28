@@ -269,6 +269,9 @@ Tactical Kiwipete is capture-dominated, where MVV-LVA already orders most cuts a
 - **History heuristic first-quiet pick (Pass 6):** Adding a per-side history table and promoting the highest-history quiet move regressed every search phase versus killer-only (Kiwipete +6.4%, Startpos +12.8%, Middlegame +12.7%, Endgame +8.7%) because the extra per-node linear scan outweighed better ordering — reverted.
 - **`UndoState` 24 → 16 byte packing (Pass 6):** Narrowing `EnPassantSquare`/`HalfmoveClock` to `short`/`ushort` gave no measurable gain (`Perft(3)` +0.5%, search mixed within noise) and introduced range-truncation risk — reverted to plain `int` fields.
 
+### Dead-code cleanup
+- Removed `OfflineMagicFinder` (offline table-generation scaffold no longer used by runtime code), the unused `Counter.svelte` starter component, unused `LeaderboardService.GetCategorySummaries`/`CategorySummary`, and test-only `MatchmakingService.WaitingCount`.
+
 ## Running locally
 
 ### Quick deploy (single port: API + built frontend)

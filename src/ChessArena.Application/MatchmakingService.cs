@@ -22,18 +22,6 @@ public sealed class MatchmakingService
     private readonly Dictionary<Guid, Guid> _results = []; // queueId -> matchId
     private readonly Dictionary<Guid, Guid> _owners = []; // queueId -> playerId
 
-    public int WaitingCount
-    {
-        get
-        {
-            lock (_lock)
-            {
-                Prune();
-                return _queue.Count;
-            }
-        }
-    }
-
     public MatchmakingPairing? Enqueue(MatchmakingEntry entry)
     {
         lock (_lock)
