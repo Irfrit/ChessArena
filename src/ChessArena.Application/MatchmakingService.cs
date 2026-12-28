@@ -23,18 +23,6 @@ public sealed class MatchmakingService(TimeProvider? timeProvider = null)
     private readonly Dictionary<Guid, (Guid MatchId, DateTimeOffset ExpiresAt)> _results = [];
     private readonly Dictionary<Guid, (Guid PlayerId, DateTimeOffset ExpiresAt)> _owners = [];
 
-    public int WaitingCount
-    {
-        get
-        {
-            lock (_lock)
-            {
-                Prune();
-                return _queue.Count;
-            }
-        }
-    }
-
     public MatchmakingPairing? Enqueue(MatchmakingEntry entry)
     {
         lock (_lock)

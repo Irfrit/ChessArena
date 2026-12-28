@@ -25,13 +25,6 @@ public sealed record LeaderboardEntry(
     double WinRate
 );
 
-public sealed record CategorySummary(
-    TimeControlCategory Category,
-    int ActivePlayers,
-    double AverageElo,
-    int TopElo
-);
-
 public static class LeaderboardService
 {
     public static IReadOnlyList<LeaderboardEntry> GetTopPlayers(
@@ -65,20 +58,4 @@ public static class LeaderboardService
             .ToList();
     }
 
-    public static IReadOnlyList<CategorySummary> GetCategorySummaries(
-        IEnumerable<PlayerRatingSnapshot> ratings
-    )
-    {
-        return ratings
-            .Where(r => r.GamesPlayed > 0)
-            .GroupBy(r => r.Category)
-            .Select(g => new CategorySummary(
-                g.Key,
-                g.Count(),
-                Math.Round(g.Average(x => x.Elo), 1),
-                g.Max(x => x.Elo)
-            ))
-            .OrderBy(s => s.Category)
-            .ToList();
-    }
 }
