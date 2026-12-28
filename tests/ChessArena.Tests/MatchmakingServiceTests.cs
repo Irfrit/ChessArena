@@ -123,4 +123,48 @@ public class MatchmakingServiceTests
         Assert.Null(service.Enqueue(Entry(Guid.NewGuid())));
         Assert.Equal(1, service.WaitingCount);
     }
+
+    private sealed class FakeTime(DateTimeOffset now) : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = now;
+
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    [Fact]
+    public void OwnersAndResults_ExpireWithTicketTtl()
+    {
+        var time = new FakeTime(DateTimeOffset.UtcNow);
+        var service = new MatchmakingService(time);
+        var waiting = Entry(Guid.NewGuid(), at: time.Now);
+        service.Enqueue(waiting);
+        Guid matchId = Guid.NewGuid();
+        service.RecordResult(waiting.QueueId, matchId);
+
+        Assert.True(service.TryGetResult(waiting.QueueId, out Guid? found));
+        Assert.Equal(matchId, found);
+        Assert.True(service.TryGetOwner(waiting.QueueId, out Guid owner));
+        Assert.Equal(waiting.PlayerId, owner);
+
+        time.Now += TimeSpan.FromMinutes(11);
+
+        Assert.False(service.TryGetResult(waiting.QueueId, out _));
+        Assert.False(service.TryGetOwner(waiting.QueueId, out _));
+        Assert.Equal(0, service.WaitingCount);
+    }
+
+    [Fact]
+    public void Requeue_ReleasesPreviousTicketOwnership()
+    {
+        var service = new MatchmakingService();
+        var player = Guid.NewGuid();
+        var first = Entry(player);
+        var second = Entry(player);
+        service.Enqueue(first);
+        Assert.Null(service.Enqueue(second));
+
+        Assert.False(service.TryGetOwner(first.QueueId, out _));
+        Assert.True(service.TryGetOwner(second.QueueId, out Guid owner));
+        Assert.Equal(player, owner);
+    }
 }
