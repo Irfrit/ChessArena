@@ -22,6 +22,8 @@ public sealed class GameSession
     private readonly List<Move> _moves = [];
 
     private readonly List<string> _sans = [];
+    private readonly Move[] _legalMoves = new Move[256];
+    private int _legalMoveCount = -1;
 
     // Flat history buffer: providers get a ReadOnlyMemory view without a per-turn ToArray copy.
     private ulong[] _history = new ulong[256];
@@ -58,6 +60,18 @@ public sealed class GameSession
     public IReadOnlyList<Move> Moves => _moves;
 
     public IReadOnlyList<string> MovesSan => _sans;
+
+    // Legal moves for the current position, computed once per move and reused by snapshots.
+    // Callers must hold BoardLock.
+    public ReadOnlySpan<Move> CurrentLegalMoves
+    {
+        get
+        {
+            if (_legalMoveCount < 0)
+                _legalMoveCount = GameRules.GenerateLegalMoves(Board, _legalMoves);
+            return _legalMoves.AsSpan(0, _legalMoveCount);
+        }
+    }
 
     public object BoardLock { get; } = new();
 
@@ -338,12 +352,17 @@ public sealed class GameSession
         string san = SanNotation.FormatWithoutSuffix(Board, move, legal[..legalCount]);
 
         if (!Board.MakeMove(move, out UndoState undo))
+        {
+            _legalMoveCount = -1;
             return new AppliedMoveResult(true, false, san, default, GameStatus.InProgress);
+        }
 
         PushHistory(Board.Hash);
 
         Span<Move> reply = stackalloc Move[256];
         int replyCount = GameRules.GenerateLegalMoves(Board, reply);
+        reply[..replyCount].CopyTo(_legalMoves);
+        _legalMoveCount = replyCount;
         if (GameRules.IsInCheck(Board, Board.SideToMove))
             san += replyCount == 0 ? "#" : "+";
 
@@ -517,6 +536,7 @@ public sealed class GameSession
                 _undoStack.RemoveAt(_undoStack.Count - 1);
                 _historyCount--;
             }
+            _legalMoveCount = -1;
         }
 
         lock (_actionGate)

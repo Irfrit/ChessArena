@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Collections.Immutable;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using ChessArena.Application;
@@ -31,11 +32,10 @@ public sealed class ActiveMatch(
     // Builds chessground-compatible legal destination map: { "e2": ["e3", "e4"], ... }
     public Dictionary<string, List<string>> GetLegalDests()
     {
-        Span<Move> legal = stackalloc Move[256];
-        int count = GameRules.GenerateLegalMoves(Session.Board, legal);
+        ReadOnlySpan<Move> legal = Session.CurrentLegalMoves;
         var dests = new Dictionary<string, List<string>>();
 
-        for (int i = 0; i < count; i++)
+        for (int i = 0; i < legal.Length; i++)
         {
             string from = UciProtocol.SquareToAlgebraic(legal[i].From);
             string to = UciProtocol.SquareToAlgebraic(legal[i].To);
@@ -53,6 +53,9 @@ public sealed class ActiveMatch(
     }
 
     private volatile MatchSnapshot? _cachedSnapshot;
+    private ImmutableList<string> _cachedMoves = ImmutableList<string>.Empty;
+    private ImmutableList<string> _cachedMovesSan = ImmutableList<string>.Empty;
+    private int _cachedMoveCount;
 
     public MatchSnapshot? GetCachedSnapshot() => _cachedSnapshot;
 
@@ -60,8 +63,34 @@ public sealed class ActiveMatch(
     // hub threads read GetCachedSnapshot instead so they never race board make/unmake.
     public void RefreshSnapshot() => _cachedSnapshot = BuildSnapshot();
 
+    // Appends only newly played moves and drops taken-back plies, so snapshots share an
+    // immutable history instead of re-converting every prior move to UCI and SAN on each ply.
+    private void SyncMoveHistory()
+    {
+        int count = Session.Moves.Count;
+        if (count == _cachedMoveCount)
+            return;
+
+        if (count < _cachedMoveCount)
+        {
+            int removed = _cachedMoveCount - count;
+            _cachedMoves = _cachedMoves.RemoveRange(count, removed);
+            _cachedMovesSan = _cachedMovesSan.RemoveRange(count, removed);
+        }
+        else
+        {
+            for (int i = _cachedMoveCount; i < count; i++)
+            {
+                _cachedMoves = _cachedMoves.Add(UciProtocol.ToUci(Session.Moves[i]));
+                _cachedMovesSan = _cachedMovesSan.Add(Session.MovesSan[i]);
+            }
+        }
+        _cachedMoveCount = count;
+    }
+
     public MatchSnapshot BuildSnapshot()
     {
+        SyncMoveHistory();
         string? checkSquare = GetCheckSquare();
         return new MatchSnapshot(
             MatchId,
@@ -76,8 +105,8 @@ public sealed class ActiveMatch(
             DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
             Session.Status.ToString(),
             Session.TimeControl.Category.ToString(),
-            Session.Moves.Select(UciProtocol.ToUci).ToList(),
-            Session.MovesSan.ToList(),
+            _cachedMoves,
+            _cachedMovesSan,
             GetLegalDests(),
             checkSquare is not null,
             checkSquare,
@@ -141,8 +170,8 @@ public sealed record MatchSnapshot(
     long ServerNowMs,
     string Status,
     string Category,
-    List<string> Moves,
-    List<string> MovesSan,
+    ImmutableList<string> Moves,
+    ImmutableList<string> MovesSan,
     Dictionary<string, List<string>> LegalDests,
     bool InCheck,
     string? CheckSquare,
