@@ -32,8 +32,8 @@ flowchart LR
 | `ChessArena.Domain` | Bitboards, precomputed attack tables, move gen, `MakeMove`/`UnmakeMove`, `Perft`, Zobrist, SAN notation, FIDE rules, built-in engine, `IMoveProvider` | None (pure C#) |
 | `ChessArena.Application` | `TimeControl`, `EloCalculator`, `GameSession` (clocks, `BoardLock`, live actions), `HumanMoveProvider`, `MoveProviderFactory`, bounded `MatchQueue`, `MatchmakingService`, LINQ `LeaderboardService` | `Domain` |
 | `ChessArena.Infrastructure` | EF Core (`Entities`, `AppDbContext`, `MatchRepository`), `UciProtocol`, hardened Docker `UciDockerBotPlayer`, `PastedBotBuilder` | `Application` |
-| `ChessArena.Api` | Minimal API REST endpoints, `AuthService` (PBKDF2 + HMAC-SHA256), SignalR `GameHub`, `ActiveMatchRegistry`, `MatchWorker`, `InviteExpiryWorker`, `GlobalExceptionHandler`, Serilog | `Application`, `Infrastructure` |
-| `ChessArena.Tests` | 190 xUnit tests (Domain engine/`Perft`/Zobrist/SAN, `HumanMoveProvider`, `MatchmakingService`, `PastedBotBuilder`, SQLite EF Core, SignalR `GameHub` behaviour, full `WebApplicationFactory` HTTP API specs) | `Domain`, `Application`, `Infrastructure`, `Api` |
+| `ChessArena.Api` | Minimal API REST endpoints, `AuthService` (PBKDF2 + HMAC-SHA256), SignalR `GameHub`, `ActiveMatchRegistry`, `MatchWorker`, `InviteExpiryWorker`, `GuestCleanupWorker`, `GlobalExceptionHandler`, Serilog | `Application`, `Infrastructure` |
+| `ChessArena.Tests` | 191 xUnit tests (Domain engine/`Perft`/Zobrist/SAN, `HumanMoveProvider`, `MatchmakingService`, `PastedBotBuilder`, SQLite EF Core, SignalR `GameHub` behaviour, full `WebApplicationFactory` HTTP API specs) | `Domain`, `Application`, `Infrastructure`, `Api` |
 | `ChessArena.Benchmarks` | `BenchmarkDotNet` and multi-threaded load harness (Lazy/`PEXT`/Magic/Fancy Magic, Naive vs. Bitboard MoveGen, `lock+Queue` vs. `Channel`) | `Domain`, `Application` |
 | `frontend/` | Svelte 5, TypeScript, `chessground`, and `@microsoft/signalr` client (16 Vitest tests) | REST + SignalR |
 
@@ -52,7 +52,7 @@ flowchart LR
 | EF Core persistence | `AppDbContext` Fluent API (composite unique indexes, explicit FKs), PostgreSQL (`Npgsql`) and SQLite, atomic Elo transactions (`OrderBy(r => r.PlayerId)` deadlock avoidance), atomic `ExecuteUpdateAsync` invite join |
 | Error handling and validation | `GlobalExceptionHandler` (`IExceptionHandler`) mapping domain, auth, and not-found errors to RFC 7807 `ProblemDetails` JSON, `409 Conflict` duplicate checks, and `401`/`403` auth and ticket-ownership checks |
 | Logging | `Serilog.AspNetCore` structured application and exception logging, with ASP.NET request logging raised to `Warning` |
-| Automated behaviour tests | 190/190 xUnit tests (`Perft`, Zobrist, SAN, EF Core, SignalR Hub, HTTP API) and 16/16 Vitest frontend tests |
+| Automated behaviour tests | 191/191 xUnit tests (`Perft`, Zobrist, SAN, EF Core, SignalR Hub, HTTP API) and 16/16 Vitest frontend tests |
 | Benchmarks | `BenchmarkDotNet` (`[MemoryDiagnoser]`, `0 B` allocated) and a multi-threaded contention harness |
 
 ### External NuGet packages
@@ -74,7 +74,6 @@ flowchart LR
 - `Board` uses a hybrid bitboard and mailbox layout: 12 flat `ulong` piece bitboards (`(int)color * 6 + (int)type`), 3 precomputed occupancies (`White`, `Black`, `All`), and a `byte[64]` mailbox for `O(1)` capture and piece-type lookups. Coordinates use Little-Endian Rank-File (`A1 = 0 .. H8 = 63`).
 - `GeneratedSliderAttackTables.cs` bakes precomputed magic/PEXT tables into source for instant startup. `GeneratePseudoLegalMoves` writes into a caller-owned `stackalloc Move[256]` (`Span<Move>`) using `BitOperations.TrailingZeroCount` (`tzcnt`) and `bb &= bb - 1`. Perft is verified to the exact node on Startpos Depth 5 (`4,865,609`) and Kiwipete Depth 4 (`4,085,603`).
 - `PutPiece`, `RemovePiece`, and `MakeMove` update `Board.Hash` in `O(1)` via XOR. `SanNotation` formats full disambiguated algebraic notation (`Raxd1+`, `e8=Q#`), and `GameRules.GetStatus` checks FIDE end conditions in priority order (checkmate and stalemate before 50-move, 3-fold repetition, and insufficient material).
-- `MoveProviderFactory` pools released `BuiltInEnginePlayer` instances (up to 8, clearing the TT between games) so matches do not allocate a fresh 4 MiB table per game.
 - `BuiltInEnginePlayer` implements `IMoveProvider` with material and Piece-Square Tables (`sq ^ 56` rank mirroring), Iterative Deepening, Negamax with Alpha-Beta pruning, MVV-LVA move ordering, Quiescence search at `depth == 0`, and a 262,144-entry Transposition Table packed into 16-byte entries. The search keeps a running white-positive score: it is seeded once from `Evaluator.WhiteScore`, updated per make/unmake by `Evaluator.MoveDelta`, and read directly at leaves, so evaluation is O(1) instead of walking every piece.
 
 ### 2. Application layer (`ChessArena.Application`)
@@ -92,8 +91,8 @@ flowchart LR
 ### 4. API and real-time layer (`ChessArena.Api`)
 - The host uses `WebApplication.CreateSlimBuilder`, source-generated `System.Text.Json` metadata for HTTP and SignalR payloads, `MapStaticAssets` (build-time manifest, precompressed variants, ETags), and a `Microsoft.AspNetCore: Warning` Serilog override so requests are not logged twice.
 - `AuthService` hashes passwords with PBKDF2 (`PasswordHasher<PlayerEntity>`) and signs stateless HMAC-SHA256 bearer tokens verified with `CryptographicOperations.FixedTimeEquals`.
-- `MatchWorker` caps concurrent games with `SemaphoreSlim(4, 4)`, opens a fresh DI scope per match, and refreshes an immutable `MatchSnapshot` under `BoardLock` whenever the board changes (`Started`, `MovePlayed`, `TakenBack`). `ActiveMatch` keeps the UCI/SAN move history in persistent immutable lists (appending one move or truncating on takeback) and reuses `GameSession`'s post-move legal-move list instead of regenerating moves and rebuilding history on every ply. `GameHub` and `GET /api/matches/live` serve that cached snapshot from `ActiveMatchRegistry`, so spectators never touch the live board or stall the game loop.
-- `InviteExpiryWorker` aborts unclaimed invites after 10 minutes, and `POST /api/matches/{id}/join` uses a single conditional `ExecuteUpdateAsync(... WHERE State = WaitingForOpponent)` so concurrent joins cannot enqueue duplicate jobs.
+- `MatchWorker` caps concurrent games with `SemaphoreSlim(4, 4)`, opens a fresh DI scope per match, and rebuilds an immutable `MatchSnapshot` under `BoardLock` whenever the board changes (`Started`, `MovePlayed`, `TakenBack`). `GameHub` and `GET /api/matches/live` serve that cached snapshot from `ActiveMatchRegistry`, so spectators never touch the live board or stall the game loop.
+- `InviteExpiryWorker` aborts unclaimed invites after 10 minutes, `GuestCleanupWorker` deletes unreferenced guest identities older than 24 hours, and `POST /api/matches/{id}/join` uses a single conditional `ExecuteUpdateAsync(... WHERE State = WaitingForOpponent)` so concurrent joins cannot enqueue duplicate jobs.
 - `GlobalExceptionHandler` (`IExceptionHandler`) maps `ArgumentException` to 400, `UnauthorizedAccessException` to 401, `KeyNotFoundException` to 404, and unexpected errors to 500 as RFC 7807 `ProblemDetails` JSON, logged through Serilog.
 
 ## Benchmarks
@@ -296,7 +295,7 @@ VITE_API_URL=http://localhost:5125 npm --prefix frontend run dev -- --host 0.0.0
 ### Tests and benchmarks
 
 ```bash
-# Full .NET test suite (190 tests, ~2 s)
+# Full .NET test suite (191 tests, ~2 s)
 dotnet test -c Release
 
 # Frontend typecheck and Vitest suite (16 tests)
@@ -334,7 +333,7 @@ Uses local SQLite (`chessarena.db`) by default; set `ConnectionStrings__Postgres
 - [x] Chess engine (`ChessArena.Domain`): 2-byte `Move`, hybrid bitboard+mailbox `Board` and FEN, precomputed Lazy/`PEXT`/Plain/Fancy Magic attacks, zero-alloc `MoveGenerator`, `MakeMove`/`UnmakeMove`, `Perft` (Startpos D5 and Kiwipete D4), incremental Zobrist, SAN notation, FIDE `GameRules`, `Evaluator`, `IMoveProvider`, `BuiltInEnginePlayer`
 - [x] Application layer (`ChessArena.Application`): `TimeControl`, `EloCalculator`, `GameSession` (monotonic clocks, `BoardLock`, live controls, Observer events), `HumanMoveProvider` handshake, `MoveProviderFactory`, bounded `MatchQueue`, `MatchmakingService`, LINQ `LeaderboardService`
 - [x] Infrastructure layer (`ChessArena.Infrastructure`): EF Core PostgreSQL/SQLite (`Entities`, `AppDbContext`, `MatchRepository` idempotent atomic Elo and unrated rules), `UciProtocol`, hardened Docker `UciDockerBotPlayer`, `PastedBotBuilder`
-- [x] API and real-time layer (`ChessArena.Api`): Minimal API REST endpoints, `AuthService`, `PositionEvalService`, SignalR `GameHub`, `ActiveMatchRegistry`, `MatchWorker`, `InviteExpiryWorker`, `GlobalExceptionHandler`, Serilog (190/190 passing)
+- [x] API and real-time layer (`ChessArena.Api`): Minimal API REST endpoints, `AuthService`, `PositionEvalService`, SignalR `GameHub`, `ActiveMatchRegistry`, `MatchWorker`, `InviteExpiryWorker`, `GlobalExceptionHandler`, Serilog (191/191 passing)
 - [x] Frontend: Svelte 5 and `chessground` live board, spectator/review eval bar, match history tab with move-by-move replay, lobby, bot code editor, invite links, matchmaking, leaderboard (16/16 passing)
 - [x] Benchmarks: hardware vs. microcoded `PEXT`, Naive vs. Bitboard MoveGen (15-iteration CI), `lock+Queue` vs. `Channel` under load
 

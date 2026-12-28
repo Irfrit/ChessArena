@@ -122,6 +122,17 @@ public class ApiEndpointTests : IClassFixture<ChessArenaApiFactory>
     }
 
     [Fact]
+    public async Task Players_ExcludesGuestIdentities()
+    {
+        AuthResult guest = await GuestAsync();
+        var players = await _client.GetFromJsonAsync<JsonElement>("/api/players");
+        Assert.DoesNotContain(
+            players.EnumerateArray(),
+            p => p.GetProperty("id").GetGuid() == Guid.Parse(guest.Id)
+        );
+    }
+
+    [Fact]
     public async Task CreateBot_StoresDescription_AndAppearsInPlayers()
     {
         var owner = await RegisterAsync("BotOwner");

@@ -38,6 +38,7 @@ builder.Services.AddScoped<MatchRepository>();
 builder.Services.AddHostedService<MatchWorker>();
 builder.Services.AddSingleton<MatchmakingService>();
 builder.Services.AddHostedService<InviteExpiryWorker>();
+builder.Services.AddHostedService<GuestCleanupWorker>();
 
 // 4. JSON, SignalR, Global Exception Handling & CORS (for Svelte 5 dev server)
 builder.Services.ConfigureHttpJsonOptions(o =>
@@ -327,6 +328,7 @@ app.MapGet(
     async (AppDbContext db, CancellationToken ct) =>
         await db
             .Players.AsNoTracking()
+            .Where(p => p.Isbot || p.PasswordHash != null)
             .Select(p => new
             {
                 p.Id,
