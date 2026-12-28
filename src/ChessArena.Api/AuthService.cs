@@ -6,13 +6,26 @@ using ChessArena.Infrastructure;
 using Microsoft.AspNetCore.Identity;
 
 // PBKDF2 password hashing and stateless HMAC-SHA256 bearer tokens.
-public sealed class AuthService(IConfiguration config)
+public sealed class AuthService
 {
     private readonly PasswordHasher<PlayerEntity> _hasher = new();
+    private readonly byte[] _secret;
 
-    private readonly byte[] _secret = Encoding.UTF8.GetBytes(
-        config["Auth:Secret"] ?? "chessarena-dev-secret-change-in-prod-32bytes!"
-    );
+    public AuthService(IConfiguration config, IHostEnvironment environment)
+    {
+        string? secret = config["Auth:Secret"];
+        if (string.IsNullOrWhiteSpace(secret))
+        {
+            if (!environment.IsDevelopment())
+            {
+                throw new InvalidOperationException(
+                    "Auth:Secret must be configured outside the Development environment."
+                );
+            }
+            secret = "chessarena-dev-secret-change-in-prod-32bytes!";
+        }
+        _secret = Encoding.UTF8.GetBytes(secret);
+    }
 
     public string HashPassword(PlayerEntity player, string password)
     {
