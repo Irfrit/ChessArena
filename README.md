@@ -8,7 +8,7 @@ Inspired by [Optimizing Bishop, Rook, and Queen Move Generation in a Chess Engin
 
 ChessArena lets humans, guests, a built-in engine, and user-submitted Dockerised UCI bots play timed games (Bullet, Blitz, Rapid, Classical) with live SignalR boards, in-game controls (ready handshake, resign, draw offers, takebacks, promotion picker, SAN move history), shareable invite links, Elo-window matchmaking, and per-category leaderboards.
 
-The chess engine (`ChessArena.Domain`) is built from scratch with zero third-party chess libraries: 64-bit bitboards, precomputed hardware `BMI2`/`PEXT` and compact Fancy Magic sliding attacks, zero-allocation move generation, incremental Zobrist hashing, SAN notation, FIDE end-of-game rules, and an Alpha-Beta/Quiescence/Transposition-Table search.
+The chess engine (`ChessArena.Domain`) is built from scratch with zero third-party chess libraries: 64-bit bitboards, precomputed hardware `BMI2`/`PEXT` and compact Fancy Magic sliding attacks, zero-allocation move generation, incremental Zobrist hashing, SAN notation, FIDE end-of-game rules, and an Alpha-Beta/Quiescence/Transposition-Table search with MVV-LVA ordering and delta-pruned quiescence.
 
 ## Architecture
 
@@ -33,7 +33,7 @@ flowchart LR
 | `ChessArena.Application` | `TimeControl`, `EloCalculator`, `GameSession` (clocks, `BoardLock`, live actions), `HumanMoveProvider`, `MoveProviderFactory`, bounded `MatchQueue`, `MatchmakingService`, LINQ `LeaderboardService` | `Domain` |
 | `ChessArena.Infrastructure` | EF Core (`Entities`, `AppDbContext`, `MatchRepository`), `UciProtocol`, hardened Docker `UciDockerBotPlayer`, `PastedBotBuilder` | `Application` |
 | `ChessArena.Api` | Minimal API REST endpoints, `AuthService` (PBKDF2 + HMAC-SHA256), SignalR `GameHub`, `ActiveMatchRegistry`, `MatchWorker`, `InviteExpiryWorker`, `GlobalExceptionHandler`, Serilog | `Application`, `Infrastructure` |
-| `ChessArena.Tests` | 189 xUnit tests (Domain engine/`Perft`/Zobrist/SAN, `HumanMoveProvider`, `MatchmakingService`, `PastedBotBuilder`, SQLite EF Core, SignalR `GameHub` behaviour, full `WebApplicationFactory` HTTP API specs, auth token/password security, exception mapping) | `Domain`, `Application`, `Infrastructure`, `Api` |
+| `ChessArena.Tests` | 196 xUnit tests (Domain engine/`Perft`/Zobrist/SAN, `HumanMoveProvider`, `MatchmakingService`, `PastedBotBuilder`, SQLite EF Core, SignalR `GameHub` behaviour, full `WebApplicationFactory` HTTP API specs, auth token/password security, exception mapping) | `Domain`, `Application`, `Infrastructure`, `Api` |
 | `ChessArena.Benchmarks` | `BenchmarkDotNet` and multi-threaded load harness (Lazy/`PEXT`/Magic/Fancy Magic, Naive vs. Bitboard MoveGen, `lock+Queue` vs. `Channel`) | `Domain`, `Application` |
 | `frontend/` | Svelte 5, TypeScript, `chessground`, and `@microsoft/signalr` client (16 Vitest tests) | REST + SignalR |
 
@@ -52,7 +52,7 @@ flowchart LR
 | EF Core persistence | `AppDbContext` Fluent API (composite unique indexes, explicit FKs), PostgreSQL (`Npgsql`) and SQLite, atomic Elo transactions (`OrderBy(r => r.PlayerId)` deadlock avoidance), atomic `ExecuteUpdateAsync` invite join |
 | Error handling and validation | `GlobalExceptionHandler` (`IExceptionHandler`) mapping domain, auth, and not-found errors to RFC 7807 `ProblemDetails` JSON, `409 Conflict` duplicate checks, and `401`/`403` auth and ticket-ownership checks |
 | Logging | `Serilog.AspNetCore` structured application and exception logging, with ASP.NET request logging raised to `Warning` |
-| Automated behaviour tests | 189/189 xUnit tests (`Perft`, Zobrist, SAN, EF Core, SignalR Hub, HTTP API) and 16/16 Vitest frontend tests |
+| Automated behaviour tests | 196/196 xUnit tests (`Perft`, Zobrist, SAN, EF Core, SignalR Hub, HTTP API) and 16/16 Vitest frontend tests |
 | Benchmarks | `BenchmarkDotNet` (`[MemoryDiagnoser]`, `0 B` allocated) and a multi-threaded contention harness |
 
 ### External NuGet packages
@@ -85,7 +85,7 @@ flowchart LR
 
 ### 3. Infrastructure layer (`ChessArena.Infrastructure`)
 - `Entities`, `AppDbContext`, and `MatchRepository` map `Players`, `PlayerRatings` (unique `(PlayerId, Category)`), `Matches`, and `Moves` (unique `(MatchId, Ply)`). The app uses PostgreSQL (`Npgsql`) when configured and SQLite locally for zero-setup dev and tests.
-- `CompleteMatchAndUpdateEloAsync` checks for prior completion inside an explicit SQL transaction and loads rating rows ordered by `PlayerId` (`OrderBy(r => r.PlayerId)`) to avoid circular-wait deadlocks. Guests, friendly invites, and human-vs-bot matches are unrated; human-vs-human and bot-vs-bot matches update Elo.
+- `CompleteMatchAndUpdateEloAsync` checks for prior completion inside an explicit SQL transaction and loads rating rows ordered by `PlayerId` (`OrderBy(r => r.PlayerId)`) to avoid circular-wait deadlocks. Rated games are matchmaking human-vs-human pairings and direct bot-vs-bot matches; guests, invites, direct human-vs-human matches, and human-vs-bot matches are unrated.
 - `UciDockerBotPlayer` starts bot containers through `ProcessStartInfo.ArgumentList` (avoiding shell injection) with `--network none`, `--memory=256m --memory-swap=256m`, `--cpus=1`, `--pids-limit=32`, `--read-only`, `--cap-drop=ALL`, and `--security-opt=no-new-privileges`, cleaning up in `DisposeAsync()`. `PastedBotBuilder` packages user-pasted Python, C++, C#, JavaScript, or Go bot code into a local Docker UCI image.
 
 ### 4. API and real-time layer (`ChessArena.Api`)
@@ -295,7 +295,7 @@ VITE_API_URL=http://localhost:5125 npm --prefix frontend run dev -- --host 0.0.0
 ### Tests and benchmarks
 
 ```bash
-# Full .NET test suite (182 tests, ~2 s)
+# Full .NET test suite (196 tests, ~2 s)
 dotnet test -c Release
 
 # Frontend typecheck and Vitest suite (16 tests)
@@ -319,9 +319,9 @@ Uses local SQLite (`chessarena.db`) by default; set `ConnectionStrings__Postgres
 | `POST /api/auth/register` / `login` / `guest` | Account registration (PBKDF2, 409 on duplicate), login, or guest token |
 | `POST /api/bots` | Register a Docker image or pasted-code UCI bot (Bearer auth, 409 on duplicate) |
 | `GET /api/players` / `POST /api/players` | List or create players and bots |
-| `POST /api/matches` | Queue a match (Bearer auth, validates distinct existing players, `202 Accepted`) |
+| `POST /api/matches` | Queue a direct match (Bearer auth, caller must play or own a bot, engine specs only for bots, `202 Accepted`) |
 | `POST /api/matches/invite` / `POST /api/matches/{id}/join` | Create or atomically join a friendly invite link |
-| `GET /api/matches` / `GET /api/matches/live` / `GET /api/matches/{id}` | Completed match history (category/player/search filters), live cached snapshots, and match summary with replayed `MovesSan`, `Fen`, and `Fens` |
+| `GET /api/matches` / `GET /api/matches/live` / `GET /api/matches/{id}` | Completed match history (category/player/search filters and limit applied in SQL), live cached snapshots, and match summary with replayed `MovesSan`, `Fen`, and `Fens` |
 | `GET /api/eval` | Bounded-depth engine evaluation (`?fen=...&depth=5`) returning White-positive centipawns, forced mate-in-N, and best move SAN (cached by FEN) |
 | `POST /api/matchmaking` / `GET .../{queueId}` / `POST .../{queueId}/cancel` | Ranked Elo-window matchmaking (Bearer auth and ticket ownership) |
 | `GET /api/leaderboard/{category}` | Top players (`?top=15&botsOnly=true`) |
@@ -333,7 +333,7 @@ Uses local SQLite (`chessarena.db`) by default; set `ConnectionStrings__Postgres
 - [x] Chess engine (`ChessArena.Domain`): 2-byte `Move`, hybrid bitboard+mailbox `Board` and FEN, precomputed Lazy/`PEXT`/Plain/Fancy Magic attacks, zero-alloc `MoveGenerator`, `MakeMove`/`UnmakeMove`, `Perft` (Startpos D5 and Kiwipete D4), incremental Zobrist, SAN notation, FIDE `GameRules`, `Evaluator`, `IMoveProvider`, `BuiltInEnginePlayer`
 - [x] Application layer (`ChessArena.Application`): `TimeControl`, `EloCalculator`, `GameSession` (monotonic clocks, `BoardLock`, live controls, Observer events), `HumanMoveProvider` handshake, `MoveProviderFactory`, bounded `MatchQueue`, `MatchmakingService`, LINQ `LeaderboardService`
 - [x] Infrastructure layer (`ChessArena.Infrastructure`): EF Core PostgreSQL/SQLite (`Entities`, `AppDbContext`, `MatchRepository` idempotent atomic Elo and unrated rules), `UciProtocol`, hardened Docker `UciDockerBotPlayer`, `PastedBotBuilder`
-- [x] API and real-time layer (`ChessArena.Api`): Minimal API REST endpoints, `AuthService`, `PositionEvalService`, SignalR `GameHub`, `ActiveMatchRegistry`, `MatchWorker`, `InviteExpiryWorker`, `GlobalExceptionHandler`, Serilog (189/189 passing)
+- [x] API and real-time layer (`ChessArena.Api`): Minimal API REST endpoints, `AuthService`, `PositionEvalService`, SignalR `GameHub`, `ActiveMatchRegistry`, `MatchWorker`, `InviteExpiryWorker`, `GlobalExceptionHandler`, Serilog (196/196 passing)
 - [x] Frontend: Svelte 5 and `chessground` live board, spectator/review eval bar, match history tab with move-by-move replay, lobby, bot code editor, invite links, matchmaking, leaderboard (16/16 passing)
 - [x] Benchmarks: hardware vs. microcoded `PEXT`, Naive vs. Bitboard MoveGen (15-iteration CI), `lock+Queue` vs. `Channel` under load
 
