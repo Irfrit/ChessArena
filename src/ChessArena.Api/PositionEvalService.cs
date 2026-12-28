@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using ChessArena.Domain;
 using ChessArena.Infrastructure;
+using Microsoft.Extensions.Caching.Memory;
 
 namespace ChessArena.Api;
 
@@ -33,11 +34,20 @@ public sealed class PositionEvalService
 {
     private const int MaxCacheEntries = 4096;
     private static readonly TimeSpan EvalBudget = TimeSpan.FromMilliseconds(150);
+    private static readonly MemoryCacheEntryOptions CacheEntryOptions = new() { Size = 1 };
 
-    private readonly ConcurrentDictionary<string, PositionEvalResponse> _cache = new(
-        StringComparer.Ordinal
+    private readonly IMemoryCache _cache = new MemoryCache(
+        new MemoryCacheOptions { SizeLimit = MaxCacheEntries }
     );
     private readonly SemaphoreSlim _slots = new(2, 2);
+    // One engine per eval slot: reused across requests so each miss allocates no TT array.
+    private readonly ConcurrentBag<BuiltInEnginePlayer> _engines = [];
+
+    public PositionEvalService()
+    {
+        _engines.Add(new BuiltInEnginePlayer(ttSizePowerOfTwo: 15));
+        _engines.Add(new BuiltInEnginePlayer(ttSizePowerOfTwo: 15));
+    }
 
     public async Task<PositionEvalResponse> EvaluateAsync(
         string fen,
@@ -52,8 +62,8 @@ public sealed class PositionEvalService
         string trimmedFen = fen.Trim();
         string cacheKey = $"{clampedDepth}|{trimmedFen}";
 
-        if (_cache.TryGetValue(cacheKey, out var cached))
-            return cached;
+        if (_cache.TryGetValue(cacheKey, out var cached) && cached is PositionEvalResponse hit)
+            return hit;
 
         // Parse eagerly on the caller thread so invalid FENs fail fast with 400 before acquiring a slot.
         Board board;
@@ -67,15 +77,17 @@ public sealed class PositionEvalService
         }
 
         await _slots.WaitAsync(ct);
+        var engine = _engines.TryTake(out var pooled)
+            ? pooled
+            : new BuiltInEnginePlayer(ttSizePowerOfTwo: 15);
         try
         {
-            if (_cache.TryGetValue(cacheKey, out cached))
-                return cached;
+            if (_cache.TryGetValue(cacheKey, out var cachedAgain) && cachedAgain is PositionEvalResponse hitAgain)
+                return hitAgain;
 
             var result = await Task.Run(
                 () =>
                 {
-                    var engine = new BuiltInEnginePlayer(maxDepth: clampedDepth, ttSizePowerOfTwo: 15);
                     EngineEval eval = engine.EvaluatePosition(
                         board,
                         maxDepth: clampedDepth,
@@ -89,13 +101,12 @@ public sealed class PositionEvalService
                 ct
             );
 
-            if (_cache.Count >= MaxCacheEntries)
-                _cache.Clear();
-            _cache[cacheKey] = result;
+            _cache.Set(cacheKey, result, CacheEntryOptions);
             return result;
         }
         finally
         {
+            _engines.Add(engine);
             _slots.Release();
         }
     }
