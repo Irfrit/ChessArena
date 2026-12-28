@@ -173,8 +173,64 @@ public sealed record MovePlayedPayload(
 public sealed class ActiveMatchRegistry
 {
     private readonly ConcurrentDictionary<Guid, ActiveMatch> _matches = new();
+    private readonly object _waitersGate = new();
+    private readonly Dictionary<Guid, List<TaskCompletionSource<ActiveMatch>>> _waiters = new();
 
-    public bool TryAdd(ActiveMatch match) => _matches.TryAdd(match.MatchId, match);
+    public bool TryAdd(ActiveMatch match)
+    {
+        if (!_matches.TryAdd(match.MatchId, match))
+            return false;
+
+        List<TaskCompletionSource<ActiveMatch>>? waiters;
+        lock (_waitersGate)
+        {
+            _waiters.Remove(match.MatchId, out waiters);
+        }
+        if (waiters is not null)
+        {
+            foreach (var waiter in waiters)
+                waiter.TrySetResult(match);
+        }
+        return true;
+    }
+
+    public async Task<ActiveMatch> WaitForMatchAsync(Guid matchId, CancellationToken ct)
+    {
+        if (_matches.TryGetValue(matchId, out var existing))
+            return existing;
+
+        var waiter = new TaskCompletionSource<ActiveMatch>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        lock (_waitersGate)
+        {
+            if (_matches.TryGetValue(matchId, out existing))
+                return existing;
+            if (!_waiters.TryGetValue(matchId, out var list))
+            {
+                list = [];
+                _waiters[matchId] = list;
+            }
+            list.Add(waiter);
+        }
+
+        try
+        {
+            return await waiter.Task.WaitAsync(ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            lock (_waitersGate)
+            {
+                if (_waiters.TryGetValue(matchId, out var list))
+                {
+                    list.Remove(waiter);
+                    if (list.Count == 0)
+                        _waiters.Remove(matchId);
+                }
+            }
+        }
+    }
 
     public bool TryGet(Guid matchId, out ActiveMatch? match) =>
         _matches.TryGetValue(matchId, out match);
