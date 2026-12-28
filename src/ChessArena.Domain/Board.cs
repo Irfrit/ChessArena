@@ -66,6 +66,20 @@ public sealed class Board
         Hash ^= Zobrist.PieceKeys[idx * 64 + sq];
     }
 
+    // Copies all state without allocating; lets the engine search a private board instead of the live one.
+    internal void CopyFrom(Board source)
+    {
+        Array.Copy(source.Bitboards, Bitboards, Bitboards.Length);
+        Array.Copy(source.Occupancies, Occupancies, Occupancies.Length);
+        Array.Copy(source.Mailbox, Mailbox, Mailbox.Length);
+        SideToMove = source.SideToMove;
+        Castling = source.Castling;
+        EnPassantSquare = source.EnPassantSquare;
+        HalfmoveClock = source.HalfmoveClock;
+        FullmoveNumber = source.FullmoveNumber;
+        Hash = source.Hash;
+    }
+
     public static Board FromFen(string fen = StartFen)
     {
         var board = new Board();

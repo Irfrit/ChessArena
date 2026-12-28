@@ -408,4 +408,66 @@ public class ApiEndpointTests : IClassFixture<ChessArenaApiFactory>
         public Microsoft.Extensions.FileProviders.IFileProvider ContentRootFileProvider { get; set; } =
             new Microsoft.Extensions.FileProviders.NullFileProvider();
     }
+
+    [Fact]
+    public async Task MatchHistory_SearchAndLimitAreAppliedInQuery()
+    {
+        var white = await RegisterAsync("QueryWhite");
+        var black = await RegisterAsync("QueryBlack");
+
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var older = Guid.NewGuid();
+            var newer = Guid.NewGuid();
+            var unrelated = Guid.NewGuid();
+            db.Matches.AddRange(
+                new MatchEntity
+                {
+                    Id = older,
+                    WhitePlayerId = Guid.Parse(white.Id),
+                    BlackPlayerId = Guid.Parse(black.Id),
+                    Category = ChessArena.Application.TimeControlCategory.Rapid,
+                    State = MatchLifecycleState.Completed,
+                    Outcome = ChessArena.Domain.GameStatus.Draw,
+                    CompletedAt = DateTimeOffset.UtcNow.AddMinutes(-10),
+                },
+                new MatchEntity
+                {
+                    Id = newer,
+                    WhitePlayerId = Guid.Parse(black.Id),
+                    BlackPlayerId = Guid.Parse(white.Id),
+                    Category = ChessArena.Application.TimeControlCategory.Rapid,
+                    State = MatchLifecycleState.Completed,
+                    Outcome = ChessArena.Domain.GameStatus.Draw,
+                    CompletedAt = DateTimeOffset.UtcNow,
+                },
+                new MatchEntity
+                {
+                    Id = unrelated,
+                    WhitePlayerId = Guid.Parse(white.Id),
+                    BlackPlayerId = Guid.Parse(white.Id),
+                    Category = ChessArena.Application.TimeControlCategory.Rapid,
+                    State = MatchLifecycleState.Completed,
+                    Outcome = ChessArena.Domain.GameStatus.Draw,
+                    CompletedAt = DateTimeOffset.UtcNow.AddMinutes(5),
+                }
+            );
+            await db.SaveChangesAsync();
+
+            var result = await _client.GetFromJsonAsync<JsonElement>(
+                "/api/matches?search=queryblack&limit=1"
+            );
+            var items = result.EnumerateArray().ToList();
+            Assert.Single(items);
+            Assert.Equal(newer.ToString(), items[0].GetProperty("id").GetString());
+            Assert.Equal("QueryBlack", items[0].GetProperty("whiteName").GetString());
+            Assert.Equal("QueryWhite", items[0].GetProperty("blackName").GetString());
+
+            var literalPercent = await _client.GetFromJsonAsync<JsonElement>(
+                "/api/matches?search=%25&limit=100"
+            );
+            Assert.Empty(literalPercent.EnumerateArray());
+        }
+    }
 }
