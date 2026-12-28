@@ -1,5 +1,6 @@
 namespace ChessArena.Tests;
 
+using ChessArena.Api;
 using ChessArena.Application;
 using ChessArena.Domain;
 using ChessArena.Infrastructure;
@@ -273,5 +274,66 @@ public class DatabaseTests
             }
         );
         await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
+    }
+
+    [Fact]
+    public async Task GuestCleanup_DeletesOnlyStaleUnreferencedGuests()
+    {
+        var (conn, db) = await CreateInMemoryDbAsync();
+        await using var _c = conn;
+        await using var _d = db;
+
+        var staleTime = DateTimeOffset.UtcNow.AddHours(-30);
+        var staleOrphan = new PlayerEntity
+        {
+            Id = Guid.NewGuid(),
+            Name = "Guest-Orphan",
+            CreatedAt = staleTime,
+        };
+        var staleReferenced = new PlayerEntity
+        {
+            Id = Guid.NewGuid(),
+            Name = "Guest-InMatch",
+            CreatedAt = staleTime,
+        };
+        var freshOrphan = new PlayerEntity { Id = Guid.NewGuid(), Name = "Guest-Fresh" };
+        var account = new PlayerEntity
+        {
+            Id = Guid.NewGuid(),
+            Name = "OldAccount",
+            PasswordHash = "hash",
+            CreatedAt = staleTime,
+        };
+        var bot = new PlayerEntity
+        {
+            Id = Guid.NewGuid(),
+            Name = "OldBot",
+            Isbot = true,
+            CreatedAt = staleTime,
+        };
+        db.Players.AddRange(staleOrphan, staleReferenced, freshOrphan, account, bot);
+        db.Matches.Add(
+            new MatchEntity
+            {
+                Id = Guid.NewGuid(),
+                WhitePlayerId = account.Id,
+                BlackPlayerId = staleReferenced.Id,
+                Category = TimeControlCategory.Blitz,
+                InitialSecond = 180,
+                IncrementSeconds = 2,
+                State = MatchLifecycleState.Completed,
+                Moves = [],
+            }
+        );
+        await db.SaveChangesAsync();
+
+        int removed = await GuestCleanupWorker.DeleteUnreferencedGuestsAsync(db);
+
+        Assert.Equal(1, removed);
+        Assert.False(await db.Players.AnyAsync(p => p.Id == staleOrphan.Id));
+        Assert.True(await db.Players.AnyAsync(p => p.Id == staleReferenced.Id));
+        Assert.True(await db.Players.AnyAsync(p => p.Id == freshOrphan.Id));
+        Assert.True(await db.Players.AnyAsync(p => p.Id == account.Id));
+        Assert.True(await db.Players.AnyAsync(p => p.Id == bot.Id));
     }
 }
