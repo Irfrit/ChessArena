@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Xunit;
@@ -31,6 +32,14 @@ public class ChessArenaApiFactory : WebApplicationFactory<Program>
     protected override void ConfigureWebHost(Microsoft.AspNetCore.Hosting.IWebHostBuilder builder)
     {
         builder.UseEnvironment("Testing");
+        builder.ConfigureAppConfiguration((_, config) =>
+            config.AddInMemoryCollection(
+                new Dictionary<string, string?>
+                {
+                    ["Auth:Secret"] = "chessarena-test-secret-change-in-prod-32bytes!",
+                }
+            )
+        );
         builder.ConfigureServices(services =>
         {
             services.RemoveAll<DbContextOptions<AppDbContext>>();
@@ -374,5 +383,29 @@ public class ApiEndpointTests : IClassFixture<ChessArenaApiFactory>
             Assert.Equal(ChessArena.Domain.Board.StartFen, fens[0]);
             Assert.Equal(summary.GetProperty("fen").GetString(), fens[1]);
         }
+    }
+
+    [Fact]
+    public void AuthService_ThrowsOutsideDevelopment_WhenSecretMissing()
+    {
+        var config = new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build();
+        var prod = new TestHostEnvironment("Production");
+        Assert.Throws<InvalidOperationException>(() =>
+        {
+            _ = new ChessArena.Api.AuthService(config, prod);
+        });
+
+        var dev = new TestHostEnvironment("Development");
+        var auth = new ChessArena.Api.AuthService(config, dev);
+        Assert.False(string.IsNullOrWhiteSpace(auth.CreateToken(Guid.NewGuid(), "Dev")));
+    }
+
+    private sealed class TestHostEnvironment(string name) : Microsoft.Extensions.Hosting.IHostEnvironment
+    {
+        public string EnvironmentName { get; set; } = name;
+        public string ApplicationName { get; set; } = "ChessArena.Tests";
+        public string ContentRootPath { get; set; } = AppContext.BaseDirectory;
+        public Microsoft.Extensions.FileProviders.IFileProvider ContentRootFileProvider { get; set; } =
+            new Microsoft.Extensions.FileProviders.NullFileProvider();
     }
 }
