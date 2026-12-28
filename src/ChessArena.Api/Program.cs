@@ -353,8 +353,9 @@ app.MapPost(
     {
         string? bearer = http.Headers.Authorization.FirstOrDefault()?.Replace("Bearer ", "");
 
-        if (PlayerFactory.TryResolveUser(auth, bearer) is null)
-            throw new UnauthorizedAccessException("Login or guest session required.");
+        var caller =
+            PlayerFactory.TryResolveUser(auth, bearer)
+            ?? throw new UnauthorizedAccessException("Login or guest session required.");
 
         if (req.InitialSeconds <= 0 || req.IncrementSeconds < 0)
             throw new ArgumentException("Invalid time control.");
@@ -362,12 +363,25 @@ app.MapPost(
         if (req.WhitePlayerId == req.BlackPlayerId)
             throw new ArgumentException("White and Black players must be different.");
 
-        int found = await db.Players.CountAsync(
-            p => p.Id == req.WhitePlayerId || p.Id == req.BlackPlayerId,
-            ct
-        );
-        if (found != 2)
+        var players = await db
+            .Players.AsNoTracking()
+            .Where(p => p.Id == req.WhitePlayerId || p.Id == req.BlackPlayerId)
+            .ToListAsync(ct);
+        if (players.Count != 2)
             throw new KeyNotFoundException("One or both players were not found.");
+
+        var white = players.First(p => p.Id == req.WhitePlayerId);
+        var black = players.First(p => p.Id == req.BlackPlayerId);
+
+        bool callerParticipates = caller.PlayerId == white.Id || caller.PlayerId == black.Id;
+        bool callerOwnsBot =
+            (white.Isbot && white.OwnerPlayerId == caller.PlayerId)
+            || (black.Isbot && black.OwnerPlayerId == caller.PlayerId);
+        if (!callerParticipates && !callerOwnsBot)
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+
+        var whiteSpec = PlayerFactory.ResolveMatchSpec(white, req.White);
+        var blackSpec = PlayerFactory.ResolveMatchSpec(black, req.Black);
 
         var tc = new TimeControl(
             TimeSpan.FromSeconds(req.InitialSeconds),
@@ -382,6 +396,8 @@ app.MapPost(
             InitialSecond = req.InitialSeconds,
             IncrementSeconds = req.IncrementSeconds,
             State = MatchLifecycleState.Queued,
+            // Rated direct matches are bot-vs-bot only; ranked human games go through matchmaking.
+            IsRanked = white.Isbot && black.Isbot,
         };
 
         db.Matches.Add(match);
@@ -391,8 +407,8 @@ app.MapPost(
             match.Id,
             req.WhitePlayerId,
             req.BlackPlayerId,
-            req.White ?? new PlayerSpec(PlayerKind.BuiltInEngine, MaxDepth: 4),
-            req.Black ?? new PlayerSpec(PlayerKind.BuiltInEngine, MaxDepth: 4),
+            whiteSpec,
+            blackSpec,
             tc
         );
         await queue.EnqueueAsync(job, ct);
@@ -705,21 +721,74 @@ app.MapGet(
     ) =>
     {
         int take = Math.Clamp(limit ?? 30, 1, 100);
-        IQueryable<MatchEntity> query = db
-            .Matches.AsNoTracking()
-            .Where(m => m.State == MatchLifecycleState.Completed);
-
+        int categoryFilter = -1;
         if (!string.IsNullOrWhiteSpace(category))
         {
             if (!Enum.TryParse<TimeControlCategory>(category, ignoreCase: true, out var cat))
                 throw new ArgumentException($"Invalid category '{category}'.");
-            query = query.Where(m => m.Category == cat);
+            categoryFilter = (byte)cat;
         }
 
-        if (playerId is Guid pid)
-            query = query.Where(m => m.WhitePlayerId == pid || m.BlackPlayerId == pid);
+        string? namePattern = null;
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            string escaped = search
+                .Trim()
+                .ToLowerInvariant()
+                .Replace("\\", "\\\\")
+                .Replace("%", "\\%")
+                .Replace("_", "\\_");
+            namePattern = $"%{escaped}%";
+        }
 
-        var rows = await query
+        // Raw SQL sorts by the timestamp column, which EF's SQLite provider cannot translate.
+        var sql = new System.Text.StringBuilder(
+            """
+            SELECT m."Id" AS "Value"
+            FROM "Matches" AS m
+            WHERE m."State" = {0}
+            """
+        );
+        var args = new List<object> { (int)MatchLifecycleState.Completed };
+        if (categoryFilter >= 0)
+        {
+            sql.Append($" AND m.\"Category\" = {{{args.Count}}}");
+            args.Add(categoryFilter);
+        }
+        if (playerId is Guid pid)
+        {
+            sql.Append(
+                $" AND (m.\"WhitePlayerId\" = {{{args.Count}}} OR m.\"BlackPlayerId\" = {{{args.Count}}})"
+            );
+            args.Add(pid);
+        }
+        if (namePattern is not null)
+        {
+            sql.Append(
+                $" AND EXISTS (SELECT 1 FROM \"Players\" AS p WHERE (p.\"Id\" = m.\"WhitePlayerId\" OR p.\"Id\" = m.\"BlackPlayerId\") AND LOWER(p.\"Name\") LIKE {{{args.Count}}} ESCAPE '\\')"
+            );
+            args.Add(namePattern);
+        }
+        sql.Append(
+            $" ORDER BY COALESCE(m.\"CompletedAt\", m.\"CreatedAt\") DESC LIMIT {{{args.Count}}}"
+        );
+        args.Add(take);
+
+        var matchIds = await db
+            .Database.SqlQuery<Guid>(
+                System.Runtime.CompilerServices.FormattableStringFactory.Create(
+                    sql.ToString(),
+                    args.ToArray()
+                )
+            )
+            .ToListAsync(ct);
+
+        if (matchIds.Count == 0)
+            return Results.Ok(Array.Empty<MatchHistoryItem>());
+
+        var rows = await db
+            .Matches.AsNoTracking()
+            .Where(m => matchIds.Contains(m.Id))
             .Select(m => new
             {
                 m.Id,
@@ -746,8 +815,10 @@ app.MapGet(
             .Where(p => playerIds.Contains(p.Id))
             .ToDictionaryAsync(p => p.Id, p => p.Name, ct);
 
-        IEnumerable<MatchHistoryItem> items = rows
-            .OrderByDescending(r => r.CompletedAt ?? r.CreatedAt)
+        var byId = rows.ToDictionary(r => r.Id);
+        var items = matchIds
+            .Where(byId.ContainsKey)
+            .Select(id => byId[id])
             .Select(r => new MatchHistoryItem(
                 r.Id,
                 r.WhitePlayerId,
@@ -763,16 +834,7 @@ app.MapGet(
                 r.CompletedAt ?? r.CreatedAt
             ));
 
-        if (!string.IsNullOrWhiteSpace(search))
-        {
-            string q = search.Trim();
-            items = items.Where(i =>
-                i.WhiteName.Contains(q, StringComparison.OrdinalIgnoreCase)
-                || i.BlackName.Contains(q, StringComparison.OrdinalIgnoreCase)
-            );
-        }
-
-        return Results.Ok(items.Take(take).ToList());
+        return Results.Ok(items.ToList());
     }
 );
 
@@ -909,6 +971,31 @@ internal static class PlayerFactory
         {
             return null;
         }
+    }
+
+    public static PlayerSpec ResolveMatchSpec(PlayerEntity player, PlayerSpec? requested)
+    {
+        if (!player.Isbot)
+        {
+            if (requested is not null && requested.Kind != PlayerKind.Human)
+                throw new ArgumentException("Engine specs are only allowed for bot players.");
+            return new PlayerSpec(PlayerKind.Human);
+        }
+
+        if (
+            requested is not null
+            && requested.Kind is not (PlayerKind.BuiltInEngine or PlayerKind.DockerBot)
+        )
+            throw new ArgumentException("Invalid spec for bot player.");
+
+        bool isDocker = !string.IsNullOrWhiteSpace(player.DockerImageTag);
+        if (requested is not null && isDocker != (requested.Kind == PlayerKind.DockerBot))
+            throw new ArgumentException("Bot spec does not match the bot's configured type.");
+
+        int maxDepth = Math.Clamp(requested?.MaxDepth ?? 4, 1, 6);
+        return isDocker
+            ? new PlayerSpec(PlayerKind.DockerBot, player.DockerImageTag, maxDepth)
+            : new PlayerSpec(PlayerKind.BuiltInEngine, MaxDepth: maxDepth);
     }
 
     public static async Task<(PlayerEntity Player, string Token)> CreateGuestAsync(
